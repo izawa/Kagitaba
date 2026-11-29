@@ -1,0 +1,25 @@
+name: 機能の提案
+description: 新しい機能や既存の動作の変更を提案します。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: 実物の保管庫やパスフレーズ、復号した内容は書かないでください。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 困っていること
+      description: 現在の Kagitaba で、何ができずに困っているかを書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 提案する動作
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: 秘密情報への影響
+      description: 提案によって、平文がメモリ、ファイル、クリップボード、画面に残る範囲が変わる場合は書いてください。

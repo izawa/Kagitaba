@@ -1,0 +1,169 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+
+struct VaultAttachment: Identifiable {
+    let id: Int                 // 行番号。添付 UUID が重複しても各行を保持する。
+    let name: String
+    let hasCandidate: Bool
+}
+
+struct AttachmentIndex {
+    private struct Metadata: Decodable {
+        let parent: String?
+        let uuid: String?
+        let path: String?
+        let hasCandidate: Bool
+        enum CodingKeys: String, CodingKey { case path, parent = "parent_candidate", uuid = "id", candidate = "candidate_base64", issues }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let issues = try values.decodeIfPresent([String].self, forKey: .issues)
+            parent = issues?.contains("attachment_parent_unresolved") == true ? nil : try values.decodeIfPresent(String.self, forKey: .parent)
+            path = try values.decodeIfPresent(String.self, forKey: .path)
+            uuid = try values.decodeIfPresent(String.self, forKey: .uuid)
+            hasCandidate = values.contains(.candidate) && (try? values.decodeNil(forKey: .candidate)) == false
+        }
+    }
+    private struct Definition: Decodable { let path, parent_candidate, id, source_base64: String? }
+
+    private var records: [(line: Int, parent: String, uuid: String?, directory: String?, available: Bool)] = []
+    private var names: [[String]: String] = [:]
+
+    private func directory(_ path: String?) -> String? {
+        guard let path, let slash = path.lastIndex(of: "/") else { return nil }
+        return String(path[..<slash])
+    }
+
+    mutating func register(line: Data, index: Int) {
+        guard let meta = try? JSONDecoder().decode(Metadata.self, from: line),
+              let parent = meta.parent, !parent.isEmpty else { return }
+        records.append((index, parent.uppercased(), meta.uuid, directory(meta.path), meta.hasCandidate))
+    }
+
+    mutating func registerDefinition(_ line: Data) {
+        guard line.count <= 128 * 1024, let record = try? JSONDecoder().decode(Definition.self, from: line),
+              let parent = record.parent_candidate, let uuid = record.id, let encoded = record.source_base64,
+              let data = Data(base64Encoded: encoded),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        for field in ["originalFilename", "filename", "fileName", "name", "title"] {
+            if let name = object[field] as? String, !name.isEmpty {
+                guard let dir = directory(record.path) else { return }
+                let key = [dir, parent.uppercased(), uuid.uppercased()]
+                let label = String(name.prefix(200)).components(separatedBy: .controlCharacters).joined(separator: " ")
+                if let old = names[key], old != label { names[key] = "" } else { names[key] = label }
+                break
+            }
+        }
+    }
+
+    func linked(to entries: [Entry]) -> [Int: [VaultAttachment]] {
+        let parents = Dictionary(grouping: entries, by: { $0.uuid.uppercased() })
+        var result: [Int: [VaultAttachment]] = [:]
+        for record in records {
+            guard let matches = parents[record.parent], matches.count == 1, let parent = matches.first else { continue }
+            let label = record.directory.flatMap { dir in record.uuid.flatMap { names[[dir, record.parent, $0.uppercased()]] } }
+            let fallback = record.uuid.flatMap { $0.isEmpty ? nil : $0 } ?? "添付ファイル"
+            result[parent.id, default: []].append(VaultAttachment(id: record.line, name: label.flatMap { $0.isEmpty ? nil : $0 } ?? fallback, hasCandidate: record.available))
+        }
+        return result
+    }
+}
+
+enum CandidateContent {
+    case image(CGImage)
+    case text(String)
+    case bytes(String)
+    case notice(String)
+}
+
+struct CandidatePage {
+    let content: CandidateContent
+    let caption: String
+    var pageCount = 1
+}
+
+// 描画と Base64 のデコードを UI スレッド外で行う。ファイル URL は使用しない。
+actor AttachmentRenderer {
+    private var record: Data
+    private var pdf: CGPDFDocument?
+    init(record: Data) { self.record = record }
+
+    func page(_ number: Int) -> CandidatePage {
+        if Task.isCancelled { return notice("表示を中止しました。") }
+        if let pdf { return render(pdf, number) }
+        let data: Data
+        do { data = try VaultCodec.transform(4, record) }
+        catch { return notice("復号候補がないか、形式またはサイズが表示範囲外です。") }
+        record = Data()
+        if Task.isCancelled { return notice("表示を中止しました。") }
+        if data.isEmpty { return notice("復号候補は空のファイルです。") }
+        if data.starts(with: "%PDF-".utf8), let provider = CGDataProvider(data: data as CFData),
+           let doc = CGPDFDocument(provider), doc.isUnlocked, doc.numberOfPages > 0 {
+            if Task.isCancelled { return notice("表示を中止しました。") }
+            pdf = doc
+            return render(doc, number)
+        }
+        if Task.isCancelled { return notice("表示を中止しました。") }
+        if let image = thumbnail(data) {
+            return CandidatePage(content: .image(image), caption: "画像")
+        }
+        if Task.isCancelled { return notice("表示を中止しました。") }
+        let length = min(data.count, 32 * 1024)
+        // 文字境界をまたぐ場合は、後続バイトでその文字が完成することを確かめる。
+        for extra in 0...min(3, data.count - length) {
+            guard let decoded = String(data: data.prefix(length + extra), encoding: .utf8) else { continue }
+            let text = extra == 0 ? decoded : String(decoded.unicodeScalars.dropLast())
+            if text.unicodeScalars.allSatisfy({ $0.value >= 32 && !(127...159).contains($0.value) || "\r\n\t".unicodeScalars.contains($0) }) {
+                return CandidatePage(content: .text(text), caption: length < data.count ? "テキスト・先頭 32 KiB" : "テキスト")
+            }
+            break
+        }
+        let chunk = Array(data.prefix(512))
+        let dump = stride(from: 0, to: chunk.count, by: 16).map { offset in
+            let line = chunk[offset..<min(offset + 16, chunk.count)]
+            return String(format: "%04X   ", offset) + line.map { String(format: "%02X", $0) }.joined(separator: " ")
+        }.joined(separator: "\n")
+        return CandidatePage(content: .bytes(dump), caption: "バイナリ・\(data.count) バイト中の先頭 \(chunk.count) バイト")
+    }
+
+    private func notice(_ text: String) -> CandidatePage { CandidatePage(content: .notice(text), caption: "") }
+
+    private func thumbnail(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let type = CGImageSourceGetType(source) as String?,
+              ["public.png", "public.jpeg", "com.compuserve.gif", "public.tiff", "public.heic", "public.heif", "com.microsoft.bmp"].contains(type),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let width = props[kCGImagePropertyPixelWidth as String] as? Int,
+              let height = props[kCGImagePropertyPixelHeight as String] as? Int,
+              width > 0, height > 0, width <= 64_000_000 / height else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1800
+        ] as CFDictionary)
+    }
+
+    private func render(_ pdf: CGPDFDocument, _ number: Int) -> CandidatePage {
+        func failed(_ text: String) -> CandidatePage {
+            CandidatePage(content: .notice(text), caption: "PDF", pageCount: pdf.numberOfPages)
+        }
+        guard !Task.isCancelled else { return notice("表示を中止しました。") }
+        guard let page = pdf.page(at: number) else { return failed("このページを読み取れません。") }
+        let box = page.getBoxRect(.cropBox)
+        let rotated = page.rotationAngle % 180 != 0
+        let w = rotated ? box.height : box.width
+        let h = rotated ? box.width : box.height
+        guard w.isFinite, h.isFinite, w > 0, h > 0 else { return failed("PDF のページサイズを読み取れません。") }
+        let longest = max(w, h)
+        let width = max(1, Int(w / longest * 1800))
+        let height = max(1, Int(h / longest * 1800))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return failed("PDF を表示できません。") }
+        let frame = CGRect(x: 0, y: 0, width: width, height: height)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(frame)
+        context.concatenate(page.getDrawingTransform(.cropBox, rect: frame, rotate: 0, preserveAspectRatio: true))
+        context.drawPDFPage(page)
+        guard let image = context.makeImage() else { return failed("PDF を表示できません。") }
+        return CandidatePage(content: .image(image), caption: "PDF", pageCount: pdf.numberOfPages)
+    }
+}

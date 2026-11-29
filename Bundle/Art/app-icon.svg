@@ -1,0 +1,38 @@
+<!-- Kagitaba のアプリのアイコン（案 A：鍵束）。紺の地に金の輪と3本の鍵。macOS の 1024 グリッドに合わせ、本体は 824 の角丸四角。
+     tools/make-art.sh で Bundle/AppIcon.icns にする。書類とディスクのアイコンは、ここから作った AppIcon.png を重ねて使う -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3f86"/>
+      <stop offset="1" stop-color="#1c1f4d"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f6d98a"/>
+      <stop offset="1" stop-color="#d39e32"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#ground)" filter="url(#shadow)"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="6"/>
+  <!-- 130 の下絵を 6.34 倍して本体に収める -->
+  <g transform="translate(100 100) scale(6.338)">
+    <g transform="translate(65 60) rotate(68) translate(9 0)">
+      <circle r="9" fill="none" stroke="#c9cfe8" stroke-width="5"/>
+      <rect x="9" y="-2.5" width="34" height="5" fill="#c9cfe8"/>
+      <rect x="34" y="2.5" width="4" height="6" fill="#c9cfe8"/><rect x="40" y="2.5" width="3" height="4" fill="#c9cfe8"/>
+    </g>
+    <g transform="translate(65 60) rotate(112) translate(9 0)">
+      <circle r="9" fill="none" stroke="#e3a93e" stroke-width="5"/>
+      <rect x="9" y="-2.5" width="34" height="5" fill="#e3a93e"/>
+      <rect x="34" y="-8.5" width="4" height="6" fill="#e3a93e"/><rect x="40" y="-6.5" width="3" height="4" fill="#e3a93e"/>
+    </g>
+    <g transform="translate(65 60) rotate(90) translate(9 0)">
+      <circle r="9" fill="none" stroke="#f3d27a" stroke-width="5"/>
+      <rect x="9" y="-2.5" width="38" height="5" fill="#f3d27a"/>
+      <rect x="38" y="2.5" width="4" height="7" fill="#f3d27a"/><rect x="44" y="2.5" width="3" height="4" fill="#f3d27a"/>
+    </g>
+    <circle cx="65" cy="44" r="16" fill="none" stroke="url(#gold)" stroke-width="5"/>
+  </g>
+</svg>

@@ -1,0 +1,38 @@
+# build.sh が作るビルド成果物、依存モジュール、キャッシュ、試験用の架空の保管庫
+/build/
+# go build ./cmd/agiledump を直下で実行したときの実行ファイル
+/agiledump
+
+# 実データを誤ってコミットしないための除外
+# 暗号化保管庫、保存途中の一時ファイル（.kagitaba-*.partial、.agiledump-*.partial）
+*.age
+*.partial
+# age --decrypt で書き出した平文
+*.jsonl
+# 旧 1Password の保管庫、バックアップ、項目ファイル
+*.agilekeychain/
+*.opvault/
+*.1p4_zip
+*.1password
+# testdata/synthetic/generate.py が作る架空の項目ファイルは除外しない
+!/testdata/synthetic/input/data/default/*.1password
+
+# 引き継ぎ資料（開発の経緯や作者の環境を含むので公開しない）
+handover*.md
+
+# macOS
+.DS_Store
+._*
+
+# エディタと IDE
+.vscode/
+.idea/
+xcuserdata/
+.swiftpm/
+*.swp
+*~
+
+# AI エージェントの個人設定（リポジトリに含めない）
+CLAUDE.md
+CLAUDE.local.md
+.claude/settings.local.json

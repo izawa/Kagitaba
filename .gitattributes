@@ -1,0 +1,2 @@
+# 改行を LF に揃える。build.sh は CRLF だと実行できない。
+* text=auto eol=lf

@@ -1,0 +1,238 @@
+import CryptoKit
+import Foundation
+
+/// 試験で Touch ID の登録を差し替える。登録はメモリに置き、照合の結果は試験が返すまで試行ごとに保留する。
+@MainActor
+final class FakeEnrollments {
+    final class Attempt {
+        let url: URL
+        var cancelled = false
+        var continuation: CheckedContinuation<BiometricOutcome<EnrolledPassphrase>, Never>?
+        init(_ url: URL) { self.url = url }
+    }
+
+    var records: [String: EnrolledPassphrase] = [:]
+    /// true のあいだ、登録の削除に失敗する。
+    var failRemoval = false
+    private(set) var attempts: [Attempt] = []
+
+    struct RemovalFailed: Error {}
+
+    var gate: Enrollments {
+        Enrollments(
+            enteredAt: { url in self.records[url.path]?.enteredAt },
+            enroll: { url, passphrase, enteredAt in self.records[url.path] = EnrolledPassphrase(passphrase: passphrase, enteredAt: enteredAt) },
+            remove: { url in
+                if self.failRemoval { throw RemovalFailed() }
+                self.records[url.path] = nil
+            },
+            begin: { url, _ in
+                let attempt = Attempt(url)
+                self.attempts.append(attempt)
+                let result = Task { @MainActor in await withCheckedContinuation { attempt.continuation = $0 } }
+                return BiometricAttempt(result: result, cancel: { attempt.cancelled = true })
+            })
+    }
+
+    /// 試行 index に結果を返し、Session がその完了を処理し終えるまで待つ。verified なら登録の中身を返す。
+    func answer(_ index: Int, _ outcome: BiometricOutcome<Void>, completion: Task<Void, Never>?) async throws {
+        guard index < attempts.count else { fatalError("試行 \(index) が始まっていない（\(attempts.count) 件）") }
+        let attempt = attempts[index]
+        for _ in 0..<200 where attempt.continuation == nil { try await Task.sleep(for: .milliseconds(5)) }
+        switch outcome {
+        case .verified: attempt.continuation!.resume(returning: .verified(records[attempt.url.path]!))
+        case .cancelled: attempt.continuation!.resume(returning: .cancelled)
+        case .failed(let reason): attempt.continuation!.resume(returning: .failed(reason))
+        }
+        attempt.continuation = nil
+        await completion?.value
+    }
+}
+
+extension RoundTrip {
+    /// 包む処理を、SE ではない P-256 鍵で往復させる。期限の日時や登録先を書き換えると取り出せない。
+    static func checkEnrollmentCrypto() throws {
+        let key = P256.KeyAgreement.PrivateKey()
+        let enteredAt = Date(timeIntervalSince1970: 1_800_000_000.25)
+        let passphrase = Data("架空の合言葉".utf8)
+        let sealed = try EnrollmentStore.seal(passphrase, to: key.publicKey, keyData: Data(), account: "/架空/保管庫.age", enteredAt: enteredAt)
+        // キーチェーンに置くときと同じく、plist に書いて読み戻してから取り出す（日時の表現が追加認証データと合うこと）。
+        let record = try PropertyListDecoder().decode(EnrollmentRecord.self, from: PropertyListEncoder().encode(sealed))
+        let agree = { (peer: P256.KeyAgreement.PublicKey) in try key.sharedSecretFromKeyAgreement(with: peer) }
+        require(try EnrollmentStore.open(record, account: "/架空/保管庫.age", agree: agree) == passphrase, "包んだパスフレーズの往復")
+        let again = try EnrollmentStore.seal(passphrase, to: key.publicKey, keyData: Data(), account: "/架空/保管庫.age", enteredAt: enteredAt)
+        require(again.ephemeral != record.ephemeral && again.sealed != record.sealed, "包むたびに一時鍵を作り直す")
+        var moved = record
+        moved.passphraseEnteredAt = enteredAt.addingTimeInterval(7 * 24 * 60 * 60)
+        do { _ = try EnrollmentStore.open(moved, account: "/架空/保管庫.age", agree: agree); fatalError("期限の日時を書き換えても取り出せた") } catch {}
+        do { _ = try EnrollmentStore.open(record, account: "/架空/別の保管庫.age", agree: agree); fatalError("別の登録先で取り出せた") } catch {}
+        do { _ = try EnrollmentStore.open(record, account: "/架空/保管庫.age") { try P256.KeyAgreement.PrivateKey().sharedSecretFromKeyAgreement(with: $0) }; fatalError("別の鍵で取り出せた") } catch {}
+
+        let now = Date()
+        let interval = Enrollments.passphraseInterval
+        require(Enrollments.isFresh(now, now: now) && Enrollments.isFresh(now.addingTimeInterval(-interval + 1), now: now), "期限内")
+        require(!Enrollments.isFresh(now.addingTimeInterval(-interval), now: now), "ちょうど期限の時刻は期限切れ")
+        require(!Enrollments.isFresh(now.addingTimeInterval(60), now: now), "未来の日時（時計が戻った）は期限切れ")
+    }
+
+    /// ロックした保管庫を Touch ID で開く。登録、期限、外で変わったパスフレーズ、照合中と復号中のロック、別の場所への作成を確かめる。
+    @MainActor
+    static func checkBiometricUnlock(in root: URL, original: Data, password: String) async throws {
+        let biometrics = FakeBiometrics()
+        let fake = FakeEnrollments()
+        // 期限を越えさせる場面でだけ時刻を固定する。それ以外は今の時刻。
+        var clock: Date?
+        let session = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate, now: { clock ?? Date() })
+        func settle() async throws { while session.busy { try await Task.sleep(for: .milliseconds(10)) } }
+        let file = root.appendingPathComponent("指紋で開く試験.age")
+        try VaultFile.write(original, to: file, expected: nil)
+        let secret = Data(password.utf8)
+
+        // パスフレーズで開いてから登録する。期限の起点は、パスフレーズを入力して確かめた時刻。
+        session.selectFile(file)
+        require(session.enrollmentState == .none && !session.canUnlockWithBiometrics, "未登録")
+        session.unlock(password)
+        try await settle()
+        require(session.canToggleTouchIDUnlock && !session.touchIDUnlockEnabled, "登録できる")
+        session.setTouchIDUnlock(true)
+        guard let enrolled = fake.records[file.path] else { fatalError("登録") }
+        require(enrolled.passphrase == secret && abs(enrolled.enteredAt.timeIntervalSinceNow) < 60 && session.touchIDUnlockEnabled, "登録の中身")
+
+        // ロックしたら Touch ID で開ける。開いても期限の起点は変えない。
+        session.lock()
+        require(session.enrollmentState == .ready && session.canUnlockWithBiometrics, "ロックしたら Touch ID で開ける")
+        let first = session.unlockWithBiometrics()
+        require(session.verifyingBiometrics && session.unlockWithBiometrics() == nil, "照合を二重に始めた")
+        session.unlock(password)
+        require(session.document == nil, "照合中にパスフレーズで開いた")
+        try await fake.answer(0, .verified(()), completion: first)
+        try await settle()
+        require(session.document != nil && fake.records[file.path]!.enteredAt == enrolled.enteredAt, "Touch ID で開いても期限を延ばさない")
+
+        // Touch ID で開いたあとに登録し直しても、期限の起点は最後にパスフレーズを入力した時刻のまま。
+        let earlier = Date().addingTimeInterval(-13 * 24 * 60 * 60)
+        fake.records[file.path] = EnrolledPassphrase(passphrase: secret, enteredAt: earlier)
+        session.lock()
+        try await fake.answer(1, .verified(()), completion: session.unlockWithBiometrics())
+        try await settle()
+        session.setTouchIDUnlock(false)
+        require(fake.records[file.path] == nil && !session.touchIDUnlockEnabled, "登録を消す")
+        session.setTouchIDUnlock(true)
+        require(fake.records[file.path]?.enteredAt == earlier, "登録し直しで期限を延ばした")
+
+        // 期限が過ぎたら Touch ID では開かない。パスフレーズで開くと包み直して期限が戻る。
+        fake.records[file.path] = EnrolledPassphrase(passphrase: secret, enteredAt: Date().addingTimeInterval(-15 * 24 * 60 * 60))
+        session.lock()
+        require(session.enrollmentState == .expired && !session.canUnlockWithBiometrics && session.unlockWithBiometrics() == nil, "期限切れ")
+        session.unlock(password)
+        try await settle()
+        require(session.enrollmentState == .ready && abs(fake.records[file.path]!.enteredAt.timeIntervalSinceNow) < 60, "パスフレーズで開いて期限を戻す")
+
+        // 外でパスフレーズが変わって開けなくても、登録は消さない。正しいパスフレーズで開くと包み直す。
+        fake.records[file.path] = EnrolledPassphrase(passphrase: Data("古い架空の合言葉".utf8), enteredAt: Date())
+        session.lock()
+        try await fake.answer(2, .verified(()), completion: session.unlockWithBiometrics())
+        try await settle()
+        require(session.document == nil && session.message?.hasPrefix("登録したパスフレーズでは開けませんでした") == true && fake.records[file.path] != nil, "開けなくても登録を残す")
+        session.message = nil
+        session.unlock(password)
+        try await settle()
+        require(fake.records[file.path]?.passphrase == secret, "正しいパスフレーズで包み直す")
+
+        // 取り消しは知らせず、失敗は知らせる。
+        session.lock()
+        try await fake.answer(3, .cancelled, completion: session.unlockWithBiometrics())
+        require(session.document == nil && session.message == nil, "取り消し")
+        try await fake.answer(4, .failed("架空の失敗"), completion: session.unlockWithBiometrics())
+        require(session.document == nil && session.message == "架空の失敗", "失敗")
+        session.message = nil
+
+        // 照合中にロックの要求があれば、その試行を取り消し、遅れた成功では開かない。
+        let cancelled = session.unlockWithBiometrics()
+        require(session.canCancelUnlock && session.canClose(), "照合中は ⌘L で取り消せる")
+        session.requestAutoLock()
+        require(fake.attempts[5].cancelled && !session.verifyingBiometrics, "照合中のロック要求で取り消す")
+        try await fake.answer(5, .verified(()), completion: cancelled)
+        try await settle()
+        require(session.document == nil, "取り消した照合の成功で開いた")
+
+        // 照合のあと、復号のあいだにロックの要求があれば開かない。
+        try await fake.answer(6, .verified(()), completion: session.unlockWithBiometrics())
+        require(session.busy, "復号中")
+        session.requestAutoLock()
+        try await settle()
+        require(session.document == nil, "復号中のロック要求のあとに開いた")
+
+        // 照合のあと、復号のあいだに手動でロックしたり別の保管庫に切り替えたりしても開かない。
+        try await fake.answer(7, .verified(()), completion: session.unlockWithBiometrics())
+        require(session.busy && session.canCancelUnlock && session.canClose(), "復号中（手動ロック）")
+        session.lock()
+        try await settle()
+        require(session.document == nil && session.url == file, "復号中の手動ロックのあとに開いた")
+        let other = root.appendingPathComponent("指紋の試験の別の保管庫.age")
+        try await fake.answer(8, .verified(()), completion: session.unlockWithBiometrics())
+        require(session.busy, "復号中（切り替え）")
+        session.selectFile(other)
+        try await settle()
+        require(session.document == nil && session.url == other, "復号中に切り替えたのに元の保管庫を開いた")
+        session.selectFile(file)
+
+        // 照合中は空の保管庫を作れない。
+        let pending = session.unlockWithBiometrics()
+        require(!session.canCreateVault, "照合中に空の保管庫を作れる")
+        session.beginCreateVault()
+        require(!session.creatingVault, "照合中に作成を始めた")
+
+        // 指紋を待つあいだに期限を越えたら、取り出せても開かない。
+        let enteredAt = fake.records[file.path]!.enteredAt
+        clock = enteredAt.addingTimeInterval(Enrollments.passphraseInterval)
+        try await fake.answer(9, .verified(()), completion: pending)
+        require(session.document == nil && !session.busy && session.message == EnrollmentStore.expired && session.enrollmentState == .expired, "照合中に期限を越えたのに開いた")
+        session.message = nil
+        clock = nil
+
+        // パスフレーズを変えたら、新しいパスフレーズで包み直す。
+        session.unlock(password)
+        try await settle()
+        let replacement = "指紋の試験の新しい合言葉"
+        session.beginPassphraseChange()
+        session.changePassphrase(replacement, confirmation: replacement)
+        try await settle()
+        require(fake.records[file.path]?.passphrase == Data(replacement.utf8), "パスフレーズの変更で包み直す")
+        session.lock()
+
+        // 新しく作った保管庫の場所に古い登録が残っていて消せなければ、知らせて、新しいパスフレーズで包み直さない。
+        let blocked = root.appendingPathComponent("指紋の試験で古い登録を消せない保管庫.age")
+        let stale = EnrolledPassphrase(passphrase: Data("前の保管庫".utf8), enteredAt: Date())
+        fake.records[blocked.path] = stale
+        fake.failRemoval = true
+        session.createVault(at: blocked, password: password)
+        try await settle()
+        require(session.document != nil && fake.records[blocked.path]?.passphrase == stale.passphrase && session.message?.contains("登録を消せませんでした") == true, "古い登録を消せなかったとき")
+        session.message = nil
+        fake.failRemoval = false
+        session.lock()
+
+        // 新しく作った保管庫の場所に古い登録が残っていれば消す。
+        let created = root.appendingPathComponent("指紋の試験で作る保管庫.age")
+        fake.records[created.path] = stale
+        session.createVault(at: created, password: password)
+        try await settle()
+        require(session.document != nil && fake.records[created.path] == nil && !session.touchIDUnlockEnabled, "作成した場所の古い登録を消す")
+        session.setTouchIDUnlock(true)
+        require(fake.records[created.path]?.passphrase == secret, "作成直後に登録できる")
+        session.lock()
+
+        // Touch ID が使えない Mac では、登録も解錠もできない。
+        biometrics.available = false
+        session.selectFile(file)
+        require(!session.canUnlockWithBiometrics, "Touch ID がない Mac では開くボタンを出さない")
+        session.unlock(replacement)
+        try await settle()
+        // 登録済みなら、Touch ID が使えなくても解除はできる。解除したあとは登録できない。
+        require(session.touchIDUnlockEnabled && session.canToggleTouchIDUnlock, "Touch ID が使えなくても解除できる")
+        session.setTouchIDUnlock(false)
+        require(fake.records[file.path] == nil && !session.canToggleTouchIDUnlock, "Touch ID がない Mac では登録できない")
+        session.lock()
+    }
+}

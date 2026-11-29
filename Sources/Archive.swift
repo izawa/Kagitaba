@@ -1,0 +1,442 @@
+import Foundation
+import CryptoKit
+import Darwin
+
+enum VaultError: LocalizedError {
+    case unreadable, format, unlock, seal, invalidDetails, conflict, exists, duplicate, write, busy, durability, limit, backup
+    var errorDescription: String? {
+        switch self {
+        case .unreadable: return "通常のローカルファイルを選び、読み取り権限を確認してください。"
+        case .format: return "AgileDump のスキーマ 1 または 2 の保管庫を開いてください。"
+        case .unlock: return "復号できません。アーカイブ用のパスフレーズとファイルを確認してください。"
+        case .seal: return "暗号化した内容を検証できませんでした。"
+        case .invalidDetails: return "詳細には有効な JSON オブジェクトを入力してください。"
+        case .conflict: return "開いたあとにファイルが変わりました。編集内容は「別名で保存」で残せます。"
+        case .exists: return "同じ名前のファイルがあります。別の名前を指定してください。"
+        case .duplicate: return "同じキーが複数あるため、このオブジェクトを通常編集できません。"
+        case .write: return "保存できません。保存先の権限、空き容量、ファイル名を確認してください。"
+        case .busy: return "保存先のフォルダがロックされています。ほかの Kagitaba が保存している可能性があります。少し待ってから保存し直してください。"
+        case .durability: return "保存先を更新しましたが、ディスクとの同期に失敗しました。別名で保存して確認してください。"
+        case .limit: return "このアプリで扱える保管庫の上限は 256 MiB です。"
+        case .backup: return "バックアップを作れなかったので、保管庫を更新していません。保存先のフォルダの権限と空き容量を確認してください。編集内容は「別名で保存」で残せます。"
+        }
+    }
+}
+
+enum VaultCodec {
+    static let limit = 256 * 1024 * 1024
+
+    static func transform(_ op: Int32, _ input: Data, _ argument: Data = Data()) throws -> Data {
+        var output: UnsafeMutablePointer<UInt8>?
+        var size = 0
+        let status = input.withUnsafeBytes { source in
+            argument.withUnsafeBytes { arg in
+                KTTransform(op, UnsafeMutablePointer(mutating: source.bindMemory(to: UInt8.self).baseAddress),
+                            source.count, UnsafeMutablePointer(mutating: arg.bindMemory(to: UInt8.self).baseAddress),
+                            arg.count, &output, &size)
+            }
+        }
+        if status == 2 { throw VaultError.duplicate }
+        guard status == 0, let output else {
+            throw op == 1 ? VaultError.unlock : (op == 2 ? VaultError.seal : VaultError.invalidDetails)
+        }
+        return Data(bytesNoCopy: output, count: size, deallocator: .custom { ptr, length in
+            memset_s(ptr, length, 0, length)
+            free(ptr)
+        })
+    }
+}
+
+struct Entry: Identifiable {
+    let id: Int                     // 同一 UUID の項目も別々に扱う。
+    let uuid: String
+    var title: String
+    var website: String
+    let category: String
+    var deleted: Bool
+    var undetermined = false        // 救出時に削除状態を確定できず、まだ利用者も決めていない。
+    let editable: Bool
+    let status: String
+    var issues: [String] = []       // 救出時に AgileDump が記録した問題。
+    var indexDeleted: Bool? = nil
+    var itemDeleted: Bool? = nil
+    var usernames: [String] = []    // 検索に使う。パスワードやノートは検索対象にしない。
+
+    enum Shelf: Hashable { case items, trash, undetermined }
+    var shelf: Shelf { undetermined ? .undetermined : (deleted ? .trash : .items) }
+
+    /// タイトル、ウェブサイト、ユーザー名のいずれかに部分一致するか。
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || ([title, website] + usernames).contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+}
+
+struct VaultDocument {
+    private struct Envelope: Decodable {
+        let kind: String
+    }
+    private struct Header: Decodable { let schema: Int }
+    private struct Metadata: Decodable {
+        let id, status, source_base64, vault_title, vault_url: String?
+        let deleted, index_deleted, item_deleted: Bool?
+        let issues: [String]?
+    }
+    // 読み取り専用かどうかを決める typeName を、表示用のフィールドの型に左右されずに取り出す。
+    private struct Source: Decodable {
+        let title, typeName, location: String?
+        enum CodingKeys: String, CodingKey { case title, typeName, location }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            title = try? values.decode(String.self, forKey: .title)
+            typeName = try? values.decode(String.self, forKey: .typeName)
+            location = try? values.decode(String.self, forKey: .location)
+        }
+    }
+    struct StringEdit: Encodable { let path: [String]; let value: String }
+    struct Change: Encodable {
+        var fields: [StringEdit]? = nil
+        var title: String? = nil
+        var website: String? = nil
+        var details: String? = nil
+        var deleted: Bool? = nil
+    }
+
+    private var lines: [Data]
+    private(set) var entries: [Entry] = []
+    private(set) var attachments = 0
+    private(set) var linkedAttachments: [Int: [VaultAttachment]] = [:]
+
+    init(_ data: Data) throws {
+        let decoder = JSONDecoder()
+        lines = data.split(separator: 10).map { Data($0) }
+        guard lines.count >= 2 else { throw VaultError.format }
+        var attachmentIndex = AttachmentIndex()
+        for (i, line) in lines.enumerated() {
+            guard let envelope = try? decoder.decode(Envelope.self, from: line) else { throw VaultError.format }
+            if i == 0 {
+                guard envelope.kind == "header", let header = try? decoder.decode(Header.self, from: line), [1, 2].contains(header.schema) else { throw VaultError.format }
+            } else if i == lines.count - 1 {
+                guard envelope.kind == "summary" else { throw VaultError.format }
+            } else if ["header", "summary"].contains(envelope.kind) { throw VaultError.format }
+            if envelope.kind == "attachment" {
+                attachments += 1
+                attachmentIndex.register(line: line, index: i)
+            } else if envelope.kind == "definition" {
+                attachmentIndex.registerDefinition(line)
+            }
+            if envelope.kind == "item" {
+                guard let meta = try? decoder.decode(Metadata.self, from: line) else { throw VaultError.format }
+                let source = meta.source_base64.flatMap { Data(base64Encoded: $0) }
+                    .flatMap { try? decoder.decode(Source.self, from: $0) }
+                let category = source?.typeName ?? ""
+                let editable = meta.status == "recovered" && category != "system.Tombstone"
+                let issues = meta.issues ?? []
+                // AgileDump は削除フラグが矛盾する項目や解釈できない項目で deleted を出力しない。
+                let undetermined = meta.deleted == nil && issues.contains { ["deletion_conflict", "item_deletion_unknown"].contains($0) }
+                entries.append(Entry(id: i, uuid: meta.id ?? "", title: meta.vault_title ?? source?.title ?? "名称未設定",
+                                     website: meta.vault_url ?? source?.location ?? "", category: category, deleted: meta.deleted ?? false,
+                                     undetermined: undetermined, editable: editable, status: meta.status ?? "", issues: issues,
+                                     indexDeleted: meta.index_deleted, itemDeleted: meta.item_deleted, usernames: Self.usernames(in: line)))
+            }
+        }
+        linkedAttachments = attachmentIndex.linked(to: entries)
+    }
+
+    /// 新しく使い始める利用者のための空の保管庫。救出元も救出時の集計もないので、最小の header と summary だけを持つ。
+    static func empty() throws -> VaultDocument {
+        try VaultDocument(Data("{\"kind\":\"header\",\"schema\":2}\n{\"kind\":\"summary\"}\n".utf8))
+    }
+
+    func previewRecord(_ attachment: VaultAttachment, for entry: Entry) -> Data? {
+        guard linkedAttachments[entry.id]?.contains(where: { $0.id == attachment.id && $0.hasCandidate }) == true else { return nil }
+        return lines[attachment.id]
+    }
+
+    func details(_ id: Int) throws -> String {
+        guard lines.indices.contains(id) else { throw VaultError.format }
+        return String(decoding: try VaultCodec.transform(3, lines[id]), as: UTF8.self)
+    }
+
+    mutating func change(_ id: Int, _ change: Change) throws {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { throw VaultError.format }
+        lines[id] = try VaultCodec.transform(3, lines[id], JSONEncoder().encode(change))
+        if let title = change.title { entries[index].title = title }
+        if let website = change.website { entries[index].website = website }
+        if let deleted = change.deleted { entries[index].deleted = deleted; entries[index].undetermined = false }
+        entries[index].usernames = Self.usernames(in: lines[id])
+    }
+
+    mutating func add() throws -> Int {
+        let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let id = lines.count - 1
+        let row: [String: Any] = ["kind": "item", "status": "recovered", "id": uuid, "vault_title": "新規項目",
+                                  "details": ["fields": [["name": "username", "designation": "username", "value": ""],
+                                                         ["name": "password", "designation": "password", "type": "P", "value": ""]],
+                                              "notesPlain": ""] as [String: Any]]
+        lines.insert(try JSONSerialization.data(withJSONObject: row), at: id)
+        entries.append(Entry(id: id, uuid: uuid, title: "新規項目", website: "", category: "", deleted: false, editable: true, status: "recovered"))
+        return id
+    }
+
+    /// ゴミ箱の項目の行を取り除く。画面でその項目に関連付けている添付の行と、
+    /// その添付と同じ識別子の定義・アイコンの行も取り除く。
+    mutating func remove(_ id: Int) throws {
+        guard let entry = entries.first(where: { $0.id == id }), entry.editable, entry.shelf == .trash else { throw VaultError.format }
+        struct Sidecar: Decodable {
+            let kind: String
+            let id, parent_candidate, path: String?
+            // 読み込み時の添付名の対応付けと同じく、ディレクトリ・親候補・識別子の組で照合する。
+            var key: [String]? {
+                guard let id, let parent_candidate, let path, let slash = path.lastIndex(of: "/") else { return nil }
+                return [String(path[..<slash]), parent_candidate.uppercased(), id.uppercased()]
+            }
+        }
+        let attachments = linkedAttachments[id] ?? []
+        let keys = Set(attachments.compactMap { try? JSONDecoder().decode(Sidecar.self, from: lines[$0.id]).key })
+        var removed = Set([id] + attachments.map(\.id))
+        for (i, line) in lines.enumerated() {
+            if let row = try? JSONDecoder().decode(Sidecar.self, from: line), ["definition", "icon"].contains(row.kind),
+               let key = row.key, keys.contains(key) { removed.insert(i) }
+        }
+        // 行番号が変わるので、残った行から作り直す。失敗したときは元の状態を保つ。
+        var rest = self
+        rest.lines = lines.enumerated().filter { !removed.contains($0.offset) }.map(\.element)
+        self = try VaultDocument(rest.serialized())
+    }
+
+    /// details.fields のうち、designation（なければ name）が username の文字列値。
+    /// 行のほかの部分に解釈できない値があっても読めるよう、必要なフィールドだけを取り出す。
+    private static func usernames(in line: Data) -> [String] {
+        struct Field: Decodable {
+            let designation, name, value: String?
+            enum CodingKeys: String, CodingKey { case designation, name, value }
+            init(from decoder: Decoder) throws {
+                let values = try? decoder.container(keyedBy: CodingKeys.self)
+                designation = try? values?.decode(String.self, forKey: .designation)
+                name = try? values?.decode(String.self, forKey: .name)
+                value = try? values?.decode(String.self, forKey: .value)
+            }
+        }
+        struct Details: Decodable { let fields: [Field]? }
+        struct Row: Decodable { let details: Details? }
+        let fields = (try? JSONDecoder().decode(Row.self, from: line))?.details?.fields ?? []
+        return fields.compactMap { ($0.designation ?? $0.name) == "username" ? $0.value : nil }
+    }
+
+    func serialized() throws -> Data {
+        let count = lines.reduce(0) { $0 + $1.count + 1 }
+        guard count <= VaultCodec.limit else { throw VaultError.limit }
+        var result = Data(capacity: count)
+        for line in lines { result.append(line); result.append(10) }
+        return result
+    }
+}
+
+// ディレクトリのロックを共有するアプリ間では、同じ版への同時保存は一度だけ成功する。
+enum VaultFile {
+    static func read(_ url: URL) throws -> Data {
+        return try read(at: AT_FDCWD, name: url.path)
+    }
+
+    private static func read(at directory: Int32, name: String) throws -> Data {
+        let fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw VaultError.unreadable }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw VaultError.unreadable }
+        guard info.st_size <= VaultCodec.limit else { throw VaultError.limit }
+        var result = Data()
+        while let chunk = try file.read(upToCount: 1 << 20), !chunk.isEmpty {
+            guard result.count + chunk.count <= VaultCodec.limit else { throw VaultError.limit }
+            result.append(chunk)
+        }
+        return result
+    }
+
+    /// 保存の結果。synced はディレクトリの同期の成否、backupsLeft は消すべき古いバックアップが残ったかどうか。
+    struct Outcome: Sendable {
+        var synced = true
+        var backupsLeft = false
+    }
+
+    /// 上書き保存の前に残すバックアップの世代数。
+    static let backupGenerations = 10
+
+    /// 同じ日時の世代に付ける番号の上限。
+    private static let maxBackupNumber = 9999
+
+    /// バックアップを置くディレクトリの名前。保管庫と同じディレクトリに作る。
+    static func backupDirectoryName(for name: String) -> String { name + ".backups" }
+
+    /// 上書き保存では、置き換える前の版を backups ディレクトリに残してから置き換える。
+    /// purgeBackups のときは前の版を残さず、置き換えに成功したらバックアップをすべて消す。
+    @discardableResult
+    static func write(_ encrypted: Data, to url: URL, expected: SHA256.Digest?, purgeBackups: Bool = false) throws -> Outcome {
+        let dir = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard dir >= 0 else { throw VaultError.write }
+        defer { close(dir) }
+        guard owned(dir) else { throw VaultError.write }
+        guard flock(dir, LOCK_EX | LOCK_NB) == 0 else { throw errno == EWOULDBLOCK ? VaultError.busy : VaultError.write }
+        let tmp = try stage(encrypted, in: dir)
+        defer { unlinkat(dir, tmp, 0) }
+        let name = url.lastPathComponent
+        guard let expected else {
+            guard linkat(dir, tmp, dir, name, 0) == 0 else { throw errno == EEXIST ? VaultError.exists : VaultError.write }
+            return Outcome(synced: fsync(dir) == 0)
+        }
+        func unchanged() -> Data? {
+            guard let current = try? read(at: dir, name: name), SHA256.hash(data: current) == expected else { return nil }
+            return current
+        }
+        guard let current = unchanged() else { throw VaultError.conflict }
+        // バックアップを消すときは、ディレクトリがなければ消すものもない。開けないときは残ったものとして伝える。
+        let (backups, reachable) = try purgeBackups ? existingBackupDirectory(in: dir, for: name) : (backupDirectory(in: dir, for: name), true)
+        defer { if backups >= 0 { close(backups) } }
+        if !purgeBackups {
+            try keepBackup(current, in: backups)
+            // バックアップを書くあいだに、ロックを取らないアプリが本体を変えていないかを確かめ直す。
+            guard unchanged() != nil else { throw VaultError.conflict }
+        }
+        guard renameat(dir, tmp, dir, name) == 0 else { throw VaultError.write }
+        // 新しい本体を同期できなかったときは、戻れるように古い世代を消さない。
+        guard fsync(dir) == 0 else { return Outcome(synced: false, backupsLeft: purgeBackups) }
+        let pruned = backups >= 0 ? prune(backups, keeping: purgeBackups ? 0 : backupGenerations) : reachable
+        return Outcome(synced: true, backupsLeft: !pruned)
+    }
+
+    private static let partialPrefix = ".kagitaba-", partialSuffix = ".partial"
+
+    /// Kagitaba が作る一時ファイルの名前（.kagitaba-<UUID>.partial）かどうか。
+    private static func isPartial(_ name: String) -> Bool {
+        guard name.hasPrefix(partialPrefix), name.hasSuffix(partialSuffix) else { return false }
+        return UUID(uuidString: String(name.dropFirst(partialPrefix.count).dropLast(partialSuffix.count))) != nil
+    }
+
+    /// 自分が所有し、ほかの利用者が書き込めないディレクトリかどうか。
+    private static func owned(_ dir: Int32) -> Bool {
+        var info = stat()
+        return fstat(dir, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == geteuid() && info.st_mode & 0o022 == 0
+    }
+
+    /// 一時ファイルに書いて同期し、読み戻して確かめる。作った一時ファイルの名前を返す。消すのは呼び出し側。
+    private static func stage(_ data: Data, in dir: Int32) throws -> String {
+        let tmp = partialPrefix + UUID().uuidString + partialSuffix
+        let fd = openat(dir, tmp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw VaultError.write }
+        do {
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try file.write(contentsOf: data)
+            try file.synchronize()
+            try file.seek(toOffset: 0)
+            guard try file.readToEnd() == data else { throw VaultError.write }
+            try file.close()
+        } catch {
+            unlinkat(dir, tmp, 0)
+            throw error
+        }
+        return tmp
+    }
+
+    /// バックアップのディレクトリを開く。なければ 0700 で作る。シンボリックリンクはたどらない。
+    private static func backupDirectory(in dir: Int32, for name: String) throws -> Int32 {
+        let backupName = backupDirectoryName(for: name)
+        guard mkdirat(dir, backupName, 0o700) == 0 || errno == EEXIST else { throw VaultError.backup }
+        let fd = openat(dir, backupName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw VaultError.backup }
+        // 作ったときだけでなく毎回同期する。前回の作成で同期に失敗していても、ここで確定させる。
+        guard owned(fd), fsync(dir) == 0 else { close(fd); throw VaultError.backup }
+        return fd
+    }
+
+    /// 既存のバックアップのディレクトリを開く。開けなければ fd は -1 で、reachable はディレクトリがない場合だけ true。
+    private static func existingBackupDirectory(in dir: Int32, for name: String) -> (fd: Int32, reachable: Bool) {
+        let fd = openat(dir, backupDirectoryName(for: name), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return (-1, errno == ENOENT) }
+        guard owned(fd) else { close(fd); return (-1, false) }
+        return (fd, true)
+    }
+
+    /// 置き換える前の版を、保存した日時の名前で残す。最新の世代と同じ内容なら作らない。
+    private static func keepBackup(_ data: Data, in backups: Int32) throws {
+        guard let names = backupNames(in: backups) else { throw VaultError.backup }
+        let latest = names.last
+        // 同じ内容の世代を使うときも、前回の同期の失敗に備えて同期し直す。
+        if let latest, (try? read(at: backups, name: latest)) == data {
+            guard fsync(backups) == 0 else { throw VaultError.backup }
+            return
+        }
+        let tmp: String
+        do { tmp = try stage(data, in: backups) } catch { throw VaultError.backup }
+        defer { unlinkat(backups, tmp, 0) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        var stem = formatter.string(from: Date()), start = 1
+        // 名前の順が保存の順になるようにする。古い世代を消して空いた番号は使わず、時計が戻ったときは最新の世代の日時を使う。
+        if let last = latest.flatMap(backupKey), last.stem >= stem { (stem, start) = (last.stem, last.n + 1) }
+        // backupKey が読める番号（4桁まで）の中で付ける。付けられなければ、本体を置き換える前に中止する。
+        for n in start..<min(start + 100, maxBackupNumber + 1) {
+            let name = stem + (n == 1 ? "" : "-\(n)") + ".age"
+            if linkat(backups, tmp, backups, name, 0) == 0 {
+                guard fsync(backups) == 0 else { throw VaultError.backup }
+                return
+            }
+            guard errno == EEXIST else { throw VaultError.backup }
+        }
+        throw VaultError.backup
+    }
+
+    /// 命名規則に合い、自分が所有する通常のファイルであるバックアップの名前を、古い順に返す。一覧を読めなければ nil。
+    static func backupNames(in backups: Int32) -> [String]? {
+        var found: [(stem: String, n: Int, name: String)] = []
+        var readable = true
+        guard eachName(in: backups, { name in
+            guard let key = backupKey(name) else { return }
+            var info = stat()
+            // 属性を読めない名前があれば、一覧を読めなかったものとして扱う。消し残しを見逃さないためである。
+            guard fstatat(backups, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { readable = false; return }
+            if info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() { found.append((key.stem, key.n, name)) }
+        }), readable else { return nil }
+        return found.sorted { ($0.stem, $0.n) < ($1.stem, $1.n) }.map(\.name)
+    }
+
+    /// ディレクトリの各項目の名前を渡す。途中で読めなくなったら false を返す。
+    private static func eachName(in dir: Int32, _ body: (String) -> Void) -> Bool {
+        let copy = dup(dir)
+        guard copy >= 0 else { return false }
+        guard let stream = fdopendir(copy) else { close(copy); return false }
+        defer { closedir(stream) }
+        rewinddir(stream)   // dup した記述子は読み出し位置を共有するので、前回の一覧の続きから読まないよう先頭に戻す
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else { return errno == 0 }
+            body(withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) })
+        }
+    }
+
+    /// 「yyyyMMdd-HHmmss.age」または「yyyyMMdd-HHmmss-n.age」を、日時と番号に分ける。
+    private static func backupKey(_ name: String) -> (stem: String, n: Int)? {
+        guard name.hasSuffix(".age") else { return nil }
+        let parts = name.dropLast(4).split(separator: "-", omittingEmptySubsequences: false)
+        let digits = { (part: Substring, count: Int) in part.count == count && part.allSatisfy { $0.isASCII && $0.isNumber } }
+        guard parts.count == 2 || parts.count == 3, digits(parts[0], 8), digits(parts[1], 6) else { return nil }
+        if parts.count == 2 { return (parts[0] + "-" + parts[1], 1) }
+        guard parts[2].count <= 4, let n = Int(parts[2]), n >= 2, n <= maxBackupNumber, String(n) == parts[2] else { return nil }
+        return (parts[0] + "-" + parts[1], n)
+    }
+
+    /// 古い世代から消し、新しい順に keeping 個を残す。強制終了で残った一時ファイル（古い版の複製）も消す。
+    /// すべて消せたかどうかを返す。
+    private static func prune(_ backups: Int32, keeping: Int) -> Bool {
+        guard let names = backupNames(in: backups) else { return false }
+        var partials: [String] = []
+        guard eachName(in: backups, { if isPartial($0) { partials.append($0) } }) else { return false }
+        var removedAll = true
+        for name in Array(names.dropLast(keeping)) + partials {
+            var info = stat()
+            guard fstatat(backups, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+                  unlinkat(backups, name, 0) == 0 else { removedAll = false; continue }
+        }
+        return fsync(backups) == 0 && removedAll
+    }
+}

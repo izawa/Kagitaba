@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 脆弱性の報告
+    url: https://docs.github.com/ja/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability
+    about: 脆弱性や秘密情報の露出は Issue に書かず、Security タブの「Report a vulnerability」から非公開で報告してください。手順は SECURITY.md にあります。

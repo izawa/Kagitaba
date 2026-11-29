@@ -1,0 +1,43 @@
+# 配布物の作り方
+
+配布用の dmg は `tools/release.sh` で作る。アプリのビルド、Developer ID での署名、dmg の作成と署名、Apple の公証、公証の結果の添付（staple）、確かめまでを行う。GitHub Releases への公開はしない。
+
+## 前もって要るもの
+
+- 画面のある Mac。dmg のウインドウの見た目を Finder に設定させるので、初回は「Finder を操作しようとしています」の許可を求められる。
+- ログインキーチェーンに置いた Developer ID Application の証明書と秘密鍵。既定は `Developer ID Application: Yukimitsu Izawa (FJYY683YHH)` で、ほかのものは環境変数 `SIGN_IDENTITY` で渡す。
+- `xcrun notarytool store-credentials` で保存した公証の認証情報。既定のプロファイル名は `developer-id-notary` で、ほかのものは環境変数 `NOTARY_PROFILE` で渡す。
+- コミットした状態の作業ツリー。手元の変更（未追跡のファイルを含む）があると中止する。配布物とコミットを対応させるためである。
+- 浅いクローンでない、完全な履歴。ビルド番号にコミット数を使うので、浅いクローンでは中止する。
+
+## 手順
+
+1. `Bundle/Info.plist` の `CFBundleShortVersionString`（版）を上げてコミットする。ビルド番号（`CFBundleVersion`）は `build.sh` がコミット数を入れ、ビルドしたコミットを `KagitabaCommit` に入れる。どちらも「Kagitaba について」に「版 (ビルド番号, コミット)」の形で出る。コミットしていない変更があると、コミットの後ろに「+」が付く。
+2. 次のコマンドで、署名した dmg を作り、公証を通す。公証では dmg を Apple に送る。
+
+   ```sh
+   tools/release.sh
+   ```
+
+   公証に提出せずに署名した dmg までを作るときは、`--no-notarize` を付ける。このときも、署名の時刻印のために Apple の時刻印サーバーには接続する。できる dmg の名前の末尾には `-unnotarized` が付く。
+
+3. `build/Kagitaba-<版>-<CPU>.dmg` ができる。最後に表示される SHA-256 を控えておく。確かめ終えるまでは一時的な名前で作るので、途中で失敗しても前に作った dmg は残る。
+
+アプリはビルドした Mac の CPU（`uname -m`、たとえば `arm64`）向けで、その CPU の Mac でだけ動く。dmg の名前の `<CPU>` はこれを示す。
+
+配る前に、アプリと取り込みコマンドの実行ファイルに、作業場所の絶対パス（ホームディレクトリ）が残っていないことを確かめ、残っていれば中止する。`build.sh` は、リンカーがデバッグ用の対応表（作業場所のパスを含む）を書かないよう `-Xlinker -S` を付け、Go の部分は `-trimpath` でビルドする。
+
+dmg には、アプリと Applications への別名を置く。アプリの中には取り込みコマンド `agiledump` を `Contents/Helpers/` に同梱している。どちらの実行形式にも Hardened Runtime と時刻印を付けて署名する。
+
+## アイコンと dmg の画像
+
+アイコンと dmg の背景の原画は `Bundle/Art/` の SVG である。原画を直したら `tools/make-art.sh`（librsvg の `rsvg-convert` が要る）を実行し、できた画像もコミットする。ビルドとリリースは、できた画像を使うだけである。
+
+| 原画 | できる画像 | 使う場所 |
+|---|---|---|
+| `app-icon.svg` | `Bundle/AppIcon.icns` | アプリのアイコン（Dock、Finder） |
+| `document-icon.svg` | `Bundle/DocumentIcon.icns` | Finder で `.age` ファイルに付ける書類のアイコン |
+| `volume-icon.svg` | `Bundle/DMG/VolumeIcon.icns` | dmg をマウントしたときのディスクのアイコン |
+| `dmg-background.svg` | `Bundle/DMG/background.tiff` | dmg を開いたウインドウの背景（1 倍と 2 倍をまとめたもの） |
+
+書類とディスクのアイコンは、アプリのアイコンを重ねて描く。`.age` は他のアプリも使う拡張子なので、書類のアイコンが Finder に出るかどうかは、その Mac で `.age` を開く既定のアプリによって変わる。

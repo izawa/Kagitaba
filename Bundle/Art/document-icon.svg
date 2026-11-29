@@ -1,0 +1,17 @@
+<!-- Finder で .age ファイルに付ける書類のアイコン。右上を折った紙に、アプリのアイコンと拡張子を載せる。
+     tools/make-art.sh で Bundle/DocumentIcon.icns にする（AppIcon.png を参照する） -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#eceef4"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <path d="M212 72 H652 L852 272 V912 a40 40 0 0 1 -40 40 H212 a40 40 0 0 1 -40 -40 V112 a40 40 0 0 1 40 -40 Z" fill="url(#paper)" filter="url(#shadow)"/>
+  <path d="M652 72 V232 a40 40 0 0 0 40 40 H852 Z" fill="#d7dae4"/>
+  <image href="AppIcon.png" x="242" y="250" width="540" height="540"/>
+  <text x="512" y="880" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial" font-weight="bold" font-size="104" fill="#2b2f6b">AGE</text>
+</svg>

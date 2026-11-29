@@ -1,0 +1,595 @@
+import AppKit
+import SwiftUI
+import CryptoKit
+
+/// 編集シートの入力内容。画面だけを隠す自動ロックのあいだも、入力途中の値を保つ。
+@MainActor
+final class Draft: ObservableObject, Identifiable {
+    let row: Int?
+    let rawMode: Bool
+    @Published var title: String
+    @Published var website: String
+    @Published var raw: String
+    @Published var fields: [VaultField]
+    @Published var reveal = false
+    @Published var error = ""
+
+    init(row: Int?, title: String, website: String, details: String, rawMode: Bool) {
+        self.row = row
+        self.rawMode = rawMode
+        self.title = title
+        self.website = website
+        raw = details
+        fields = VaultField.read(details)
+    }
+}
+
+@MainActor
+final class VaultSession: ObservableObject {
+    @Published private(set) var document: VaultDocument?
+    @Published private(set) var url: URL?
+    @Published private(set) var busy = false
+    /// 実行中の処理の説明。進捗表示に使う。
+    @Published private(set) var busyMessage = ""
+    @Published private(set) var dirty = false
+    @Published var selection: Int?
+    @Published var shelf = Entry.Shelf.items
+    @Published var attachmentsOnly = false
+    @Published var preview: VaultAttachment?
+    @Published var search = ""
+    @Published var draft: Draft?
+    @Published private(set) var changingPassphrase = false
+    @Published private(set) var creatingVault = false
+    @Published var message: String?
+    /// 未保存の編集を残したまま、画面だけを隠している状態。
+    @Published private(set) var screenLocked = false
+    /// ロックや自動ロックの要求ごとに増える。画面はこれを見て解除欄の入力を消す。
+    @Published private(set) var lockRequests = 0
+    /// 指紋の照合を待っているあいだ true。二重に照合を始めないために使う。
+    @Published private(set) var verifyingBiometrics = false
+    /// 進行中の照合。古い照合の完了が新しい照合の状態を書き換えないよう、完了時にこれと照らし合わせる。
+    private var biometricAttempt: BiometricAttempt<Void>?
+    /// 進行中の、ロックした保管庫を開く照合。
+    private var unlockAttempt: BiometricAttempt<EnrolledPassphrase>?
+    /// 選んでいる保管庫の Touch ID の登録について、パスフレーズを最後に入力した日時。登録がなければ nil。
+    @Published private(set) var enrollmentEnteredAt: Date?
+    /// 復号して開いている途中。このあいだはロックと保管庫の切り替えを受け付け、復号の結果を捨てる。
+    private var unlocking = false
+    /// 開いている保管庫のパスフレーズを、最後に入力して確かめた日時。Touch ID の期限の起点にする。
+    private var passphraseVerifiedAt: Date?
+    private var autoLockRequested = false
+    private var key = Data()
+    private var version: SHA256.Digest?
+
+    /// 暗号文、保存先、照合する版、バックアップをすべて消すかどうかを受け取って書き込む。
+    private let writeArchive: @Sendable (Data, URL, SHA256.Digest?, Bool) throws -> VaultFile.Outcome
+    private let clipboard: Clipboard
+    private let biometrics: Biometrics
+    private let enrollments: Enrollments
+    /// 今の時刻。試験では差し替えて、Touch ID の期限を確かめる。
+    private let now: () -> Date
+
+    /// enrollments の既定は何も保存しない登録。アプリは .keychain を渡す。
+    init(clipboard: Clipboard? = nil, biometrics: Biometrics = .touchID, enrollments: Enrollments = .none,
+         now: @escaping () -> Date = { Date() }, writeArchive: @escaping @Sendable (Data, URL, SHA256.Digest?, Bool) throws -> VaultFile.Outcome = {
+        try VaultFile.write($0, to: $1, expected: $2, purgeBackups: $3)
+    }) {
+        self.clipboard = clipboard ?? Clipboard()
+        self.biometrics = biometrics
+        self.enrollments = enrollments
+        self.now = now
+        self.writeArchive = writeArchive
+    }
+
+    var current: Entry? { document?.entries.first { $0.id == selection } }
+
+    /// 編集シートに表示する Draft。画面を隠しているあいだはシートを閉じるが、Draft は残す。
+    var presentedDraft: Draft? { screenLocked ? nil : draft }
+
+    func dismissPresentedDraft() {
+        if !screenLocked { draft = nil }
+    }
+
+    var canChangePassphrase: Bool {
+        document != nil && !busy && !screenLocked && preview == nil && draft == nil && !changingPassphrase
+    }
+
+    func beginPassphraseChange() {
+        if canChangePassphrase { changingPassphrase = true }
+    }
+
+    func cancelPassphraseChange() {
+        changingPassphrase = false
+    }
+
+    /// 新しいパスフレーズの検査。空白の除去や Unicode の正規化はせず、UTF-8 のバイト列で比べる。
+    static func newPassphraseProblem(_ password: String, confirmation: String) -> String? {
+        if password.isEmpty { return "新しいパスフレーズを入力してください。" }
+        if password.utf8.count > 65536 { return "パスフレーズは UTF-8 で 65,536 バイト以内にしてください。" }
+        if !password.utf8.elementsEqual(confirmation.utf8) { return "確認用のパスフレーズが一致しません。" }
+        return nil
+    }
+
+    func passphraseProblem(_ password: String, confirmation: String) -> String? {
+        if let problem = Self.newPassphraseProblem(password, confirmation: confirmation) { return problem }
+        if key.elementsEqual(password.utf8) { return "現在と異なるパスフレーズを入力してください。" }
+        return nil
+    }
+
+    var canCreateVault: Bool {
+        document == nil && !busy && !screenLocked && !creatingVault && !verifyingBiometrics
+    }
+
+    func beginCreateVault() {
+        if canCreateVault { creatingVault = true }
+    }
+
+    func cancelCreateVault() {
+        creatingVault = false
+    }
+
+    /// パスフレーズを検査し、保存先を選んでもらって空の保管庫を作る。
+    func createVault(_ password: String, confirmation: String) {
+        guard creatingVault, !busy, Self.newPassphraseProblem(password, confirmation: confirmation) == nil else { return }
+        let panel = NSSavePanel()
+        panel.title = "空の保管庫を作る"
+        panel.message = "新しい保管庫の名前と保存先を指定してください。既存のファイルは上書きしません。"
+        panel.nameFieldStringValue = "保管庫.age"
+        guard panel.runModal() == .OK, let target = panel.url else { return }
+        // パネルの表示中に自動ロックや取り消しがあれば作らない。
+        guard creatingVault, !busy, document == nil else { return }
+        creatingVault = false
+        createVault(at: target, password: password)
+    }
+
+    /// 空の保管庫を暗号化して新しいファイルに書き、開いた状態にする。失敗したときは以前の状態を保つ。
+    func createVault(at target: URL, password: String) {
+        guard document == nil, !busy, Self.newPassphraseProblem(password, confirmation: password) == nil else { return }
+        let secret = Data(password.utf8)
+        let write = writeArchive
+        busy = true
+        busyMessage = "保管庫を作っています"
+        Task {
+            defer { finishBusy() }
+            do {
+                let (created, digest, synced) = try await Task.detached(priority: .userInitiated) {
+                    let created = try VaultDocument.empty()
+                    let cipher = try VaultCodec.transform(2, created.serialized(), secret)
+                    let synced = try write(cipher, target, nil, false).synced
+                    return (created, SHA256.hash(data: cipher), synced)
+                }.value
+                url = target
+                document = created
+                version = digest
+                key = secret
+                shelf = .items
+                selection = nil
+                dirty = !synced
+                // 同じ場所に以前あった保管庫の登録が残っていれば消す。消せなくても、新しい保管庫を登録し直すことはしない。
+                var removed = true
+                do { try enrollments.remove(target) } catch { removed = false }
+                confirmTypedPassphrase(updatingEnrollment: false)
+                if !synced { fail(VaultError.durability) }
+                if !removed {
+                    message = (message.map { $0 + "\n" } ?? "") +
+                        "この場所に以前あった保管庫の Touch ID の登録を消せませんでした。「ファイル」→「この Mac で Touch ID で開く」で登録を確かめてください。"
+                }
+            } catch { fail(error) }
+        }
+    }
+
+    /// removeBackups のときは、変更に成功したら古いパスフレーズで開けるバックアップをすべて消す。
+    func changePassphrase(_ password: String, confirmation: String, removeBackups: Bool = false) {
+        guard changingPassphrase, !busy, let doc = document, let url, let version,
+              passphraseProblem(password, confirmation: confirmation) == nil else { return }
+        changingPassphrase = false
+        persist(doc, to: url, expected: version, newKey: Data(password.utf8), removeBackups: removeBackups)
+    }
+
+    func choose() {
+        guard !busy, !screenLocked, !changingPassphrase, !creatingVault, preview == nil, draft == nil else { return }
+        let panel = NSOpenPanel()
+        panel.prompt = "選択"
+        panel.message = "Kagitaba の保管庫（AgileDump で書き出したものを含む）を選んでください。"
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        selectFile(selected)
+    }
+
+    func selectFile(_ selected: URL) {
+        guard canClose() else { return }
+        lock()
+        url = selected
+        refreshEnrollmentState()
+    }
+
+    func unlock(_ password: String) {
+        guard !verifyingBiometrics, !password.isEmpty else { return }
+        open(with: Data(password.utf8), typed: true)
+    }
+
+    /// 保管庫を復号して開く。typed はパスフレーズを入力したかどうか。入力したなら、登録があれば包み直して期限を延ばす。
+    /// Touch ID で取り出したときは、enteredAt にそのパスフレーズを最後に入力した日時を渡す。
+    private func open(with secret: Data, typed: Bool, enteredAt: Date? = nil) {
+        guard !busy, document == nil, let url else { return }
+        let generation = lockRequests
+        busy = true
+        unlocking = true
+        busyMessage = "復号しています"
+        Task {
+            defer {
+                unlocking = false
+                finishBusy()
+            }
+            do {
+                let (loaded, digest) = try await Task.detached(priority: .userInitiated) {
+                    let ciphertext = try VaultFile.read(url)
+                    let plain = try VaultCodec.transform(1, ciphertext, secret)
+                    return (try VaultDocument(plain), SHA256.hash(data: ciphertext))
+                }.value
+                // 復号のあいだにロックの要求や保管庫の切り替えがあれば、開かない。
+                guard lockRequests == generation, self.url == url else { return }
+                document = loaded
+                version = digest
+                key = secret
+                selection = loaded.entries.first(where: { $0.shelf == .items })?.id
+                if !typed {
+                    passphraseVerifiedAt = enteredAt
+                } else if !confirmTypedPassphrase() {
+                    message = "保管庫は開きましたが、Touch ID の登録を更新できませんでした。"
+                }
+            } catch {
+                guard lockRequests == generation, self.url == url else { return }
+                // 登録したパスフレーズで開けなくても登録は消さない。パスフレーズで開けば包み直して直る。
+                if !typed, case VaultError.unlock = error {
+                    message = "登録したパスフレーズでは開けませんでした。保管庫のパスフレーズを入力してください。入力すると登録を更新します。"
+                } else {
+                    fail(error)
+                }
+            }
+        }
+    }
+
+    func save(asCopy: Bool) {
+        guard !busy, !screenLocked, !changingPassphrase, preview == nil, draft == nil, document != nil, let currentURL = url else { return }
+        var target = currentURL
+        if asCopy {
+            let panel = NSSavePanel()
+            panel.title = "保管庫を別名で保存"
+            panel.message = "新しいファイル名を指定してください。保存後はそのファイルを編集します。"
+            panel.directoryURL = currentURL.deletingLastPathComponent()
+            panel.nameFieldStringValue = currentURL.deletingPathExtension().lastPathComponent + "-copy.age"
+            guard panel.runModal() == .OK, let chosen = panel.url else { return }
+            target = chosen
+        }
+        // パネルの表示中に自動ロックやロックが起きていれば保存しない。
+        guard !busy, !screenLocked, url == currentURL, let doc = document else { return }
+        persist(doc, to: target, expected: asCopy ? nil : version)
+    }
+
+    private func persist(_ doc: VaultDocument, to destination: URL, expected: SHA256.Digest?, newKey: Data? = nil, removeBackups: Bool = false) {
+        let secret = newKey ?? key
+        let write = writeArchive
+        busy = true
+        busyMessage = "暗号化して保存しています"
+        Task {
+            defer { finishBusy() }
+            do {
+                let (digest, outcome) = try await Task.detached(priority: .userInitiated) {
+                    let cipher = try VaultCodec.transform(2, doc.serialized(), secret)
+                    let outcome = try write(cipher, destination, expected, removeBackups)
+                    return (SHA256.hash(data: cipher), outcome)
+                }.value
+                let synced = outcome.synced
+                var staleEnrollment = false
+                if expected == nil {
+                    // 別名保存では新しい場所の保管庫になる。その場所に以前の登録が残っていれば消す。
+                    do { try enrollments.remove(destination) } catch { staleEnrollment = true }
+                }
+                url = destination
+                version = digest
+                dirty = !synced
+                refreshEnrollmentState()
+                if let newKey {
+                    key.resetBytes(in: 0..<key.count)
+                    key = newKey
+                    let enrollmentUpdated = confirmTypedPassphrase()
+                    let backups = VaultFile.backupDirectoryName(for: destination.lastPathComponent)
+                    message = !synced ? "新しいパスフレーズで保管庫を更新しましたが、ディスクとの同期に失敗しました。別名で保存して確認してください。" +
+                        (removeBackups ? "古いバックアップは削除していません。" : "") :
+                        !removeBackups ? "パスフレーズを変更しました。" :
+                        outcome.backupsLeft ? "パスフレーズを変更しましたが、古いバックアップを削除しきれませんでした。Finder で「\(backups)」を確かめてください。" :
+                        "パスフレーズを変更し、古いバックアップを削除しました。"
+                    if !enrollmentUpdated { message! += "Touch ID の登録は更新できなかったので、新しいパスフレーズで開き直してください。" }
+                } else if !synced {
+                    fail(VaultError.durability)
+                }
+                if staleEnrollment {
+                    message = (message.map { $0 + "\n" } ?? "") +
+                        "この場所に以前あった保管庫の Touch ID の登録を消せませんでした。「ファイル」→「この Mac で Touch ID で開く」で登録を確かめてください。"
+                }
+            } catch { fail(error) }
+        }
+    }
+
+    func startEdit(new: Bool = false, raw: Bool = false) {
+        guard !busy, !screenLocked, !changingPassphrase, preview == nil, draft == nil, var doc = document else { return }
+        do {
+            if new {
+                let id = try doc.add()
+                draft = Draft(row: nil, title: "", website: "", details: try doc.details(id), rawMode: false)
+            } else if let entry = current, entry.editable {
+                draft = Draft(row: entry.id, title: entry.title, website: entry.website, details: try doc.details(entry.id), rawMode: raw)
+            }
+        } catch { fail(error) }
+    }
+
+    func apply(_ draft: Draft, _ changes: VaultDocument.Change) throws {
+        guard !busy, !screenLocked, !changingPassphrase, var doc = document else { throw VaultError.format }
+        let id = try draft.row ?? doc.add()
+        try doc.change(id, changes)
+        document = doc
+        dirty = true
+        if draft.row == nil { shelf = .items; attachmentsOnly = false; search = "" }
+        selection = id
+        self.draft = nil
+    }
+
+    func setDeleted(_ deleted: Bool) {
+        guard !busy, !screenLocked, !changingPassphrase, let entry = current, entry.editable else { return }
+        do {
+            try document?.change(entry.id, .init(deleted: deleted))
+            dirty = true
+            selection = nil
+            // 未確定の最後の1件を決めたら、空の一覧を残さず移動先を表示する。
+            if shelf == .undetermined, document?.entries.contains(where: { $0.shelf == .undetermined }) == false {
+                shelf = deleted ? .trash : .items
+                selection = entry.id
+            }
+        } catch { fail(error) }
+    }
+
+    /// ゴミ箱の項目を、関連する添付とともに保管庫から取り除く。次の保存で確定する。
+    func removeFromVault() {
+        guard !busy, !screenLocked, !changingPassphrase, let entry = current, entry.editable, entry.shelf == .trash else { return }
+        do {
+            try document?.remove(entry.id)
+            dirty = true
+            selection = nil
+            if document?.linkedAttachments.isEmpty == true { attachmentsOnly = false }
+        } catch { fail(error) }
+    }
+
+    /// 秘密の値をコピーする。一定時間後とロック時に消す。書き込めたかどうかを返す。
+    @discardableResult
+    func copy(_ value: String) -> Bool {
+        guard document != nil, !screenLocked else { return false }
+        return clipboard.copy(value)
+    }
+
+    /// Kagitaba の操作でクリップボードが書き換わったときに呼ぶ。保管庫を開いているあいだの内容を消去の対象にする。
+    func adoptClipboard() {
+        if document != nil { clipboard.adoptCurrentContents() }
+    }
+
+    var clipboardChangeCount: Int { clipboard.changeCount }
+
+    /// 無操作、スリープ、画面ロックで呼ぶ。未保存の編集があれば画面だけを隠し、なければロックする。
+    func requestAutoLock() {
+        lockRequests += 1
+        cancelBiometrics()
+        clipboard.clear()
+        // 別名で保存や新しい保管庫の保存先のパネル、破棄の確認を開いていれば取り消す。
+        if NSApp?.modalWindow != nil { NSApp?.abortModal() }
+        creatingVault = false
+        guard document != nil || busy else { return }
+        preview = nil
+        changingPassphrase = false
+        if busy {
+            autoLockRequested = true
+            screenLocked = document != nil
+        } else if dirty || draft != nil {
+            NSApp?.keyWindow?.makeFirstResponder(nil)
+            screenLocked = true
+        } else {
+            // パスフレーズの変更結果など、秘密を含まない処理結果はロック後も残す。
+            let result = message
+            lock()
+            message = result
+        }
+    }
+
+    /// 画面だけを隠しているとき、現在のパスフレーズと照合して表示を戻す。
+    func resume(_ password: String) {
+        guard screenLocked, !busy, !verifyingBiometrics else { return }
+        if key.elementsEqual(password.utf8) {
+            screenLocked = false
+            if !confirmTypedPassphrase() { message = "Touch ID の登録を更新できませんでした。" }
+        } else {
+            message = "パスフレーズが一致しません。"
+        }
+    }
+
+    /// 画面だけを隠しているとき、「Touch ID で戻る」を出すかどうか。
+    var canResumeWithBiometrics: Bool {
+        screenLocked && !busy && !verifyingBiometrics && biometrics.available()
+    }
+
+    /// 画面だけを隠しているとき、指紋で照合して表示を戻す。パスフレーズはメモリにあるので、保存した秘密は使わない。
+    /// 照合のあいだにロックや自動ロック、保管庫の切り替えがあれば、照合の結果は使わない。
+    /// 押したときに Touch ID が使えなくなっていれば（ロックアウトなど）、その理由を知らせる。
+    /// 戻り値は照合の完了を処理する Task。試験が完了を待つために使う。
+    @discardableResult
+    func resumeWithBiometrics() -> Task<Void, Never>? {
+        guard screenLocked, !busy, !verifyingBiometrics, document != nil, let target = url else { return nil }
+        let generation = lockRequests
+        // Task を始める前に試行を登録し、すぐにロックされても取り消せるようにする。
+        let attempt = biometrics.begin("「\(target.lastPathComponent)」の編集に戻る")
+        biometricAttempt = attempt
+        verifyingBiometrics = true
+        return Task {
+            let outcome = await attempt.result.value
+            guard biometricAttempt === attempt else { return }   // 取り消された照合
+            biometricAttempt = nil
+            verifyingBiometrics = false
+            guard screenLocked, !busy, lockRequests == generation, url == target, document != nil else { return }
+            switch outcome {
+            case .verified: screenLocked = false
+            case .cancelled: break
+            case .failed(let reason): message = reason
+            }
+        }
+    }
+
+    /// 進行中の照合を取り消し、その結果を使わないようにする。
+    private func cancelBiometrics() {
+        let attempts = (biometricAttempt, unlockAttempt)
+        biometricAttempt = nil
+        unlockAttempt = nil
+        verifyingBiometrics = false
+        attempts.0?.cancel()
+        attempts.1?.cancel()
+    }
+
+    /// ロックした保管庫に「Touch ID で開く」を出すかどうか。
+    var canUnlockWithBiometrics: Bool {
+        document == nil && url != nil && !busy && !verifyingBiometrics && enrollmentState == .ready && biometrics.available()
+    }
+
+    /// ロックした保管庫を、Touch ID で取り出したパスフレーズで開く。照合のあいだにロック要求や保管庫の切り替えがあれば、その試行を取り消す。
+    /// 戻り値は照合の完了を処理する Task。試験が完了を待つために使う。
+    @discardableResult
+    func unlockWithBiometrics() -> Task<Void, Never>? {
+        guard document == nil, !busy, !verifyingBiometrics, enrollmentState == .ready, let target = url else { return nil }
+        let generation = lockRequests
+        let attempt = enrollments.begin(target, "「\(target.lastPathComponent)」を開く")
+        unlockAttempt = attempt
+        verifyingBiometrics = true
+        return Task {
+            let outcome = await attempt.result.value
+            guard unlockAttempt === attempt else { return }   // 取り消された照合
+            unlockAttempt = nil
+            verifyingBiometrics = false
+            guard document == nil, !busy, lockRequests == generation, url == target else { return }
+            switch outcome {
+            case .verified(let found):
+                // 指紋を待つあいだに期限を越えていれば開かない。
+                guard Enrollments.isFresh(found.enteredAt, now: now()) else {
+                    message = EnrollmentStore.expired
+                    refreshEnrollmentState()
+                    return
+                }
+                open(with: found.passphrase, typed: false, enteredAt: found.enteredAt)
+            case .cancelled: break
+            case .failed(let reason):
+                message = reason
+                refreshEnrollmentState()
+            }
+        }
+    }
+
+    /// 開いている保管庫を、この Mac で Touch ID で開けるようにするか。
+    var touchIDUnlockEnabled: Bool { enrollmentState != .none }
+
+    /// 登録には Touch ID が要る。解除は Touch ID が使えないとき（ロックアウトなど）でもできる。
+    var canToggleTouchIDUnlock: Bool {
+        document != nil && !busy && !screenLocked && !changingPassphrase && (touchIDUnlockEnabled || biometrics.available())
+    }
+
+    /// 指紋の照合中か、保管庫を復号して開いている途中。このあいだは、ロックで解錠を取り消せる。
+    var canCancelUnlock: Bool { (verifyingBiometrics && document == nil) || unlocking }
+
+    func setTouchIDUnlock(_ enabled: Bool) {
+        guard canToggleTouchIDUnlock, let url else { return }
+        if enabled {
+            // 期限の起点は登録した時刻ではなく、パスフレーズを入力して確かめた時刻にする。
+            guard let enteredAt = passphraseVerifiedAt, Enrollments.isFresh(enteredAt, now: now()) else {
+                message = EnrollmentStore.expired
+                return
+            }
+            do { try enrollments.enroll(url, key, enteredAt) } catch { message = "Touch ID の登録を作れませんでした。" }
+        } else {
+            do { try enrollments.remove(url) } catch { message = "Touch ID の登録を消せませんでした。" }
+        }
+        refreshEnrollmentState()
+    }
+
+    /// パスフレーズを入力して正しいと確かめたときに呼ぶ。期限の起点を今にし、登録があれば包み直して期限を延ばす。
+    /// 外でパスフレーズが変わっていても、これで登録が追従する。登録を更新できなかったら false を返す。
+    /// updatingEnrollment が false なら、日時を記録するだけで登録には触れない（新しく作った保管庫など）。
+    @discardableResult
+    private func confirmTypedPassphrase(updatingEnrollment: Bool = true) -> Bool {
+        let time = now()
+        passphraseVerifiedAt = time
+        defer { refreshEnrollmentState() }
+        guard updatingEnrollment, let url else { return true }
+        do {
+            guard try enrollments.enteredAt(url) != nil else { return true }
+            try enrollments.enroll(url, key, time)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// 選んでいる保管庫の、この Mac での Touch ID の登録の状態。期限は今の時刻で判定する。
+    var enrollmentState: Enrollments.State {
+        guard let enteredAt = enrollmentEnteredAt else { return .none }
+        return Enrollments.isFresh(enteredAt, now: now()) ? .ready : .expired
+    }
+
+    private func refreshEnrollmentState() {
+        enrollmentEnteredAt = url.flatMap { (try? enrollments.enteredAt($0)) ?? nil }
+    }
+
+    private func finishBusy() {
+        busy = false
+        if autoLockRequested {
+            autoLockRequested = false
+            requestAutoLock()
+        }
+    }
+
+    func canClose() -> Bool {
+        guard !busy || unlocking, !screenLocked, !changingPassphrase, !creatingVault, draft == nil else { NSSound.beep(); return false }
+        guard dirty else { return true }
+        let alert = NSAlert()
+        alert.messageText = "未保存の変更があります"
+        alert.informativeText = "変更を残すには、編集に戻って「保存」を選んでください。"
+        alert.addButton(withTitle: "編集に戻る")
+        alert.addButton(withTitle: "変更を破棄")
+        return alert.runModal() == .alertSecondButtonReturn && !screenLocked
+    }
+
+    /// 復号して開いている途中でもロックでき、その復号の結果は捨てる。
+    func lock() {
+        guard !busy || unlocking else { return }
+        lockRequests += 1
+        cancelBiometrics()
+        clipboard.clear()
+        screenLocked = false
+        autoLockRequested = false
+        changingPassphrase = false
+        creatingVault = false
+        NSApp?.keyWindow?.makeFirstResponder(nil)
+        NSApp?.keyWindow?.undoManager?.removeAllActions()
+        key.resetBytes(in: 0..<key.count)
+        key = Data()
+        passphraseVerifiedAt = nil
+        preview = nil
+        attachmentsOnly = false
+        document = nil
+        version = nil
+        dirty = false
+        selection = nil
+        draft = nil
+        search = ""
+        shelf = .items
+        message = nil
+        refreshEnrollmentState()
+    }
+
+    private func fail(_ error: Error) {
+        message = (error as? VaultError)?.errorDescription ?? "ファイルを処理できません。アクセス権と空き容量を確認してください。"
+    }
+}

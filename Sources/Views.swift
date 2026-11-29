@@ -1,0 +1,437 @@
+import SwiftUI
+
+private let accent = Color(red: 0.12, green: 0.44, blue: 0.39)
+
+struct VaultView: View {
+    @ObservedObject var session: VaultSession
+    @State private var password = ""
+    /// 解除欄に最後に入力したときの session.lockRequests。ロック要求より前の入力は送信しない。
+    @State private var passwordRequest = 0
+
+    var body: some View {
+        Group {
+            if let document = session.document, !session.screenLocked {
+                HSplitView {
+                    sidebar(document).frame(minWidth: 230, idealWidth: 275, maxWidth: 370)
+                    if let entry = session.current {
+                        EntryView(session: session, entry: entry).id(entry.id)
+                    } else if document.entries.isEmpty {
+                        ContentUnavailableView("項目がありません", systemImage: "key.horizontal",
+                                               description: Text("左下の「＋」で最初の項目を追加してください。"))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ContentUnavailableView("項目を選択", systemImage: "key.horizontal",
+                                               description: Text("左の一覧から開く項目を選んでください。"))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            } else {
+                VStack(spacing: 16) {
+                    Image(systemName: "key.horizontal.fill").font(.system(size: 38))
+                        .foregroundStyle(.white).frame(width: 76, height: 76)
+                        .background(accent.gradient, in: RoundedRectangle(cornerRadius: 20))
+                    Text("Kagitaba").font(.system(size: 34, weight: .semibold, design: .rounded))
+                    if session.screenLocked {
+                        Label(session.url?.lastPathComponent ?? "保管庫", systemImage: "lock.doc").foregroundStyle(.secondary)
+                        Text("未保存の編集を保ったまま画面をロックしました。パスフレーズを入力すると続きから編集できます。")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(width: 340)
+                        SecureField("アーカイブ用のパスフレーズ", text: passwordInput)
+                            .textFieldStyle(.roundedBorder).frame(width: 300).onSubmit { resume() }
+                            .disabled(session.verifyingBiometrics)
+                        Button("ロックを解除", action: resume).buttonStyle(.borderedProminent)
+                            .disabled(password.isEmpty || session.busy || session.verifyingBiometrics)
+                        if session.canResumeWithBiometrics || session.verifyingBiometrics {
+                            Button { session.resumeWithBiometrics() } label: { Label("Touch ID で戻る", systemImage: "touchid") }
+                                .disabled(session.verifyingBiometrics)
+                        }
+                    } else if let url = session.url {
+                        Label(url.lastPathComponent, systemImage: "lock.doc").foregroundStyle(.secondary)
+                        if session.enrollmentState == .expired {
+                            Text(EnrollmentStore.expired).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(width: 340)
+                        }
+                        SecureField("アーカイブ用のパスフレーズ", text: passwordInput)
+                            .textFieldStyle(.roundedBorder).frame(width: 300).onSubmit { unlock() }
+                            .disabled(session.verifyingBiometrics)
+                        Button("ロックを解除", action: unlock).buttonStyle(.borderedProminent)
+                            .disabled(password.isEmpty || session.busy || session.verifyingBiometrics)
+                        if session.canUnlockWithBiometrics || session.verifyingBiometrics {
+                            Button { session.unlockWithBiometrics() } label: { Label("Touch ID で開く", systemImage: "touchid") }
+                                .disabled(session.verifyingBiometrics)
+                        }
+                        Button("別の保管庫を選ぶ") { password = ""; session.choose() }.buttonStyle(.link)
+                    } else {
+                        Text("保管庫を開くか、空の保管庫を作って使い始めます。").foregroundStyle(.secondary)
+                        HStack {
+                            Button("保管庫を開く…") { session.choose() }.buttonStyle(.borderedProminent)
+                            Button("空の保管庫を作る…") { session.beginCreateVault() }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .disabled(session.busy)
+        .overlay {
+            if session.busy {
+                ProgressView(session.busyMessage)
+                    .padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .onChange(of: session.url) { _, _ in password = "" }
+        .onChange(of: session.lockRequests) { _, _ in password = "" }
+        // Touch ID で戻ったときも、入力途中のパスフレーズを残さない。
+        .onChange(of: session.screenLocked) { _, locked in if !locked { password = "" } }
+        .tint(accent)
+        .sheet(isPresented: Binding(get: { session.changingPassphrase && !session.screenLocked }, set: { if !$0 { session.cancelPassphraseChange() } })) {
+            PassphraseChangeView(session: session)
+        }
+        .sheet(isPresented: Binding(get: { session.creatingVault }, set: { if !$0 { session.cancelCreateVault() } })) {
+            CreateVaultView(session: session)
+        }
+        // 画面だけを隠しているあいだはシートを閉じるが、入力途中の Draft は残し、解除後に再び開く。
+        .sheet(item: Binding(get: { session.presentedDraft }, set: { if $0 == nil { session.dismissPresentedDraft() } })) { draft in
+            EditorView(session: session, draft: draft).interactiveDismissDisabled()
+        }
+        .sheet(item: $session.preview) { file in
+            if let entry = session.current, let record = session.document?.previewRecord(file, for: entry) {
+                AttachmentPreviewView(name: file.name, record: record)
+            }
+        }
+        .alert("Kagitaba", isPresented: Binding(get: { session.message != nil }, set: { if !$0 { session.message = nil } })) {
+            Button("閉じる") { session.message = nil }
+        } message: { Text(session.message ?? "") }
+    }
+
+    /// 入力と同時に、そのときのロック要求の世代を記録する。
+    private var passwordInput: Binding<String> {
+        Binding(get: { password }, set: { password = $0; passwordRequest = session.lockRequests })
+    }
+
+    private func unlock() {
+        if passwordRequest == session.lockRequests { session.unlock(password) }
+        password = ""
+    }
+
+    private func resume() {
+        if passwordRequest == session.lockRequests { session.resume(password) }
+        password = ""
+    }
+
+    private func sidebar(_ document: VaultDocument) -> some View {
+        let filtered = document.entries.filter {
+            $0.shelf == session.shelf && (!session.attachmentsOnly || document.linkedAttachments[$0.id] != nil) && $0.matches(session.search)
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        return VStack(alignment: .leading, spacing: 10) {
+            Label(session.url?.lastPathComponent ?? "保管庫", systemImage: "lock.doc")
+                .font(.headline).lineLimit(1).padding(.top, 16)
+            TextField("タイトル、ウェブサイト、ユーザー名で検索", text: $session.search).textFieldStyle(.roundedBorder)
+            let undetermined = document.entries.filter { $0.shelf == .undetermined }.count
+            Picker("表示", selection: $session.shelf) {
+                Text("項目").tag(Entry.Shelf.items)
+                Text("ゴミ箱").tag(Entry.Shelf.trash)
+                if undetermined > 0 || session.shelf == .undetermined {
+                    Text("未確定（\(undetermined)）").tag(Entry.Shelf.undetermined)
+                }
+            }.pickerStyle(.segmented).labelsHidden()
+            .help("「未確定」は、救出時に削除済みかどうかを確定できなかった項目です。")
+            if !document.linkedAttachments.isEmpty {
+                Toggle("添付のある項目のみ", isOn: $session.attachmentsOnly).toggleStyle(.checkbox)
+            }
+            List(filtered, selection: $session.selection) { entry in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(entry.title).lineLimit(1)
+                        if document.linkedAttachments[entry.id] != nil {
+                            Image(systemName: "paperclip").font(.caption).accessibilityLabel("添付あり")
+                        }
+                        if !entry.issues.isEmpty {
+                            Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                                .accessibilityLabel("救出時の記録あり")
+                        }
+                    }
+                    Text(entry.categoryName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }.padding(.vertical, 3).tag(entry.id)
+            }.listStyle(.sidebar).scrollContentBackground(.hidden)
+            HStack {
+                Text("\(filtered.count) 件").foregroundStyle(.secondary)
+                Spacer()
+                Button { session.startEdit(new: true) } label: { Image(systemName: "plus") }
+                    .help("項目を追加").accessibilityLabel("項目を追加")
+            }.padding(.bottom, 12)
+        }.padding(.horizontal, 14).background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: filtered.map(\.id)) { _, ids in
+            if session.selection.map(ids.contains) != true { session.selection = ids.first }
+        }
+    }
+}
+
+private struct PassphraseChangeView: View {
+    @ObservedObject var session: VaultSession
+    @State private var password = ""
+    @State private var confirmation = ""
+    @State private var removeBackups = false
+
+    var body: some View {
+        let problem = session.passphraseProblem(password, confirmation: confirmation)
+        let backups = VaultFile.backupDirectoryName(for: session.url?.lastPathComponent ?? "保管庫.age")
+        VStack(alignment: .leading, spacing: 14) {
+            Text("パスフレーズを変更").font(.headline)
+            Text("「" + (session.url?.lastPathComponent ?? "保管庫") + "」を新しいパスフレーズで暗号化して保存します。")
+            if session.dirty { Text("未保存の編集内容も一緒に保存します。") }
+            NewPassphraseFields(password: $password, confirmation: $confirmation, problem: problem)
+            Toggle("古いバックアップを削除する", isOn: $removeBackups)
+            Text(removeBackups ? "変更に成功したら、「\(backups)」のバックアップをすべて削除します。変更前の状態には戻せなくなります。" :
+                    "「\(backups)」のバックアップは、変更前のパスフレーズで開けます。パスフレーズが漏れたおそれがある場合は削除してください。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("キャンセル") { session.cancelPassphraseChange() }.keyboardShortcut(.cancelAction)
+                Button("変更して保存") { session.changePassphrase(password, confirmation: confirmation, removeBackups: removeBackups) }
+                    .keyboardShortcut(.defaultAction).disabled(problem != nil)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .padding(24).frame(width: 440)
+        .onDisappear { password = ""; confirmation = ""; removeBackups = false }
+    }
+}
+
+/// 新しいパスフレーズを2回入力する欄と、その検査結果。
+private struct NewPassphraseFields: View {
+    @Binding var password: String
+    @Binding var confirmation: String
+    let problem: String?
+
+    var body: some View {
+        SecureField("新しいパスフレーズ", text: $password)
+        SecureField("新しいパスフレーズ（確認）", text: $confirmation)
+        if let problem, !confirmation.isEmpty || password.utf8.count > 65536 {
+            Text(problem).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct CreateVaultView: View {
+    @ObservedObject var session: VaultSession
+    @State private var password = ""
+    @State private var confirmation = ""
+
+    var body: some View {
+        let problem = VaultSession.newPassphraseProblem(password, confirmation: confirmation)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("空の保管庫を作る").font(.headline)
+            Text("保管庫を開くためのパスフレーズを決めてください。忘れると保管庫を開けなくなります。十分に長いものを選び、保管庫とは別に控えてください。")
+                .fixedSize(horizontal: false, vertical: true)
+            NewPassphraseFields(password: $password, confirmation: $confirmation, problem: problem)
+            HStack {
+                Spacer()
+                Button("キャンセル") { session.cancelCreateVault() }.keyboardShortcut(.cancelAction)
+                Button("保存先を選んで作成…") { session.createVault(password, confirmation: confirmation) }
+                    .keyboardShortcut(.defaultAction).disabled(problem != nil)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .padding(24).frame(width: 440)
+        .onDisappear { password = ""; confirmation = "" }
+    }
+}
+
+private struct EntryView: View {
+    @ObservedObject var session: VaultSession
+    let entry: Entry
+    @State private var revealed = false
+    @State private var copied = false
+    @State private var confirmingRemoval = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label(session.dirty ? "未保存の変更" : "保存済み", systemImage: session.dirty ? "circle.fill" : "checkmark.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if copied { Text("コピーしました（30秒後に消去）").font(.caption).foregroundStyle(.secondary) }
+                Button("保存") { session.save(asCopy: false) }.disabled(!session.dirty)
+                Button { if session.canClose() { session.lock() } } label: { Image(systemName: "lock") }
+                    .accessibilityLabel("ロック").help("保管庫をロック")
+            }
+            Divider()
+            Text(entry.categoryName).font(.callout).foregroundStyle(accent)
+            Text(entry.title).font(.system(size: 27, weight: .semibold)).textSelection(.enabled)
+            if !entry.website.isEmpty {
+                HStack {
+                    if revealed { Text(verbatim: entry.website).foregroundStyle(.secondary) }
+                    else { Text("ウェブサイト").foregroundStyle(.secondary) }
+                    copyButton(entry.website)
+                }
+            }
+            RescueNotes(entry: entry)
+            if entry.editable {
+                HStack {
+                    Button("編集") { session.startEdit() }
+                    Toggle("値を表示", isOn: $revealed).toggleStyle(.checkbox)
+                    Spacer()
+                    Menu {
+                        Button("詳細 JSON を編集…") { session.startEdit(raw: true) }
+                        if entry.shelf != .items { Button(entry.undetermined ? "項目として残す" : "ゴミ箱から戻す") { session.setDeleted(false) } }
+                        if entry.shelf != .trash { Button("ゴミ箱に移す") { session.setDeleted(true) } }
+                        if entry.shelf == .trash { Button("保管庫から削除…", role: .destructive) { confirmingRemoval = true } }
+                    } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                }
+                .confirmationDialog("「\(entry.title)」を保管庫から削除しますか？", isPresented: $confirmingRemoval) {
+                    Button("保管庫から削除", role: .destructive) { session.removeFromVault() }
+                    Button("キャンセル", role: .cancel) {}
+                } message: {
+                    Text("項目と、その項目の添付を保管庫から取り除きます。保存すると保管庫からは元に戻せませんが、直近\(VaultFile.backupGenerations)世代のバックアップには残ります。")
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        AttachmentSection(session: session, attachments: session.document?.linkedAttachments[entry.id] ?? [])
+                        let fields = (try? session.document?.details(entry.id)).map(VaultField.read) ?? []
+                        if fields.isEmpty {
+                            Text("詳細はメニューの「詳細 JSON を編集」で確認できます。").foregroundStyle(.secondary)
+                        }
+                        ForEach(fields) { field in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(field.label).font(.caption).foregroundStyle(.secondary)
+                                    if revealed { Text(verbatim: field.value.isEmpty ? "（空欄）" : field.value) }
+                                    else { Text("••••••••").accessibilityLabel("非表示") }
+                                }
+                                Spacer()
+                                copyButton(field.value)
+                            }.padding(.vertical, 12)
+                            Divider()
+                        }
+                    }
+                }
+            } else {
+                ScrollView {
+                    AttachmentSection(session: session, attachments: session.document?.linkedAttachments[entry.id] ?? [])
+                }.frame(maxHeight: 180)
+                Text(entry.status == "failed" ? "この項目は救出時に読み取れませんでした。" : "この記録は読み取り専用です。")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func copyButton(_ value: String) -> some View {
+        Button {
+            guard session.copy(value) else { return }
+            copied = true
+            Task { try? await Task.sleep(for: .seconds(2)); copied = false }
+        } label: { Image(systemName: "doc.on.doc") }
+        .buttonStyle(.borderless).disabled(value.isEmpty)
+        .help("コピー（30秒後にクリップボードから消去）").accessibilityLabel("コピー")
+    }
+}
+
+private struct EditorView: View {
+    @ObservedObject var session: VaultSession
+    @ObservedObject var draft: Draft
+    /// 生成のポップオーバーを開いている欄のパス。
+    @State private var generatingFor: [String]?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(draft.row == nil ? "項目を追加" : "項目を編集").font(.title2.bold())
+            TextField("タイトル", text: $draft.title).textFieldStyle(.roundedBorder)
+            TextField("ウェブサイト（任意）", text: $draft.website).textFieldStyle(.roundedBorder)
+            if draft.rawMode {
+                Text("詳細 JSON").font(.headline)
+                TextEditor(text: $draft.raw).font(.system(.body, design: .monospaced)).border(.quaternary)
+            } else {
+                Toggle("値を表示して編集", isOn: $draft.reveal)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach($draft.fields) { $field in
+                            Text(field.label).font(.caption).foregroundStyle(.secondary)
+                            HStack {
+                                if draft.reveal {
+                                    TextField(field.label, text: $field.value, axis: .vertical).lineLimit(1...8).textFieldStyle(.roundedBorder)
+                                } else {
+                                    SecureField(field.label, text: $field.value).textFieldStyle(.roundedBorder)
+                                }
+                                if field.canGeneratePassword {
+                                    Button("生成…") { generatingFor = field.id }
+                                        .popover(isPresented: Binding(get: { generatingFor == field.id }, set: { if !$0 { generatingFor = nil } })) {
+                                            PasswordGeneratorView { field.value = $0; generatingFor = nil }
+                                        }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("キャンセル") { session.draft = nil }.keyboardShortcut(.cancelAction)
+                Button("変更を適用") {
+                    let updates = draft.fields.filter { $0.changed }.map { VaultDocument.StringEdit(path: $0.path, value: $0.value) }
+                    do {
+                        try session.apply(draft, .init(fields: draft.rawMode ? nil : updates, title: draft.title, website: draft.website,
+                                                       details: draft.rawMode ? draft.raw : nil))
+                    } catch { draft.error = (error as? VaultError)?.localizedDescription ?? VaultError.invalidDetails.localizedDescription }
+                }.buttonStyle(.borderedProminent).disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(24).frame(width: 540, height: 485).disableAutocorrection(true)
+    }
+}
+
+/// パスワードの候補を作り、確かめてから欄に反映する。候補は「この値を使う」まで欄に入れない。
+private struct PasswordGeneratorView: View {
+    let use: (String) -> Void
+    @State private var length = PasswordGenerator.defaultLength
+    @State private var symbols = true
+    @State private var revealed = false
+    @State private var candidate = PasswordGenerator.generate(length: PasswordGenerator.defaultLength, symbols: true)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("パスワードを生成").font(.headline)
+            Stepper("長さ：\(length) 文字", value: $length, in: PasswordGenerator.lengths)
+            Toggle("記号を含める（\(String(PasswordGenerator.symbols))）", isOn: $symbols)
+            Text("英大文字・英小文字・数字は必ず含めます。取り違えやすい 0 O 1 I l は使いません。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Group {
+                if revealed { Text(verbatim: candidate).font(.system(.body, design: .monospaced)) }
+                else { Text(String(repeating: "•", count: candidate.count)).accessibilityLabel("非表示の候補") }
+            }.lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+            Toggle("候補を表示", isOn: $revealed)
+            HStack {
+                Button("再生成") { regenerate() }
+                Spacer()
+                Button("この値を使う") { use(candidate) }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16).frame(width: 340)
+        .onChange(of: length) { _, _ in regenerate() }
+        .onChange(of: symbols) { _, _ in regenerate() }
+    }
+
+    private func regenerate() {
+        candidate = PasswordGenerator.generate(length: length, symbols: symbols)
+    }
+}
+
+/// 救出時に AgileDump が記録した問題と、未確定の削除状態を示す。
+private struct RescueNotes: View {
+    let entry: Entry
+
+    var body: some View {
+        if entry.undetermined || !entry.issues.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("救出時の記録", systemImage: "exclamationmark.triangle").font(.callout.bold())
+                if entry.undetermined {
+                    Text("削除済みかどうかを確定できませんでした（\(entry.deletionSources)）。"
+                         + (entry.editable ? "メニューの「項目として残す」か「ゴミ箱に移す」で決めてください。" : ""))
+                }
+                ForEach(entry.issues, id: \.self) { code in
+                    Text("・" + Entry.issueDescription(code)).foregroundStyle(.secondary)
+                }
+            }.font(.callout).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+}

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleExecutable</key><string>Kagitaba</string>
+<key>CFBundleName</key><string>Kagitaba</string>
+<key>CFBundleIdentifier</key><string>org.izawa.Kagitaba</string>
+<key>CFBundleDevelopmentRegion</key><string>ja</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>0</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>Kagitaba 保管庫</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>CFBundleTypeIconFile</key><string>DocumentIcon</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>org.izawa.kagitaba.age</string></array>
+</dict></array>
+<key>UTImportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>org.izawa.kagitaba.age</string>
+    <key>UTTypeDescription</key><string>age で暗号化したファイル</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeIconFile</key><string>DocumentIcon</string>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>age</string></array></dict>
+</dict></array>
+<key>NSHumanReadableCopyright</key><string>© 2026 井澤ゆきみつ / Yukimitsu IZAWA</string>
+</dict></plist>

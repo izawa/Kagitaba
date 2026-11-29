@@ -1,0 +1,61 @@
+name: 不具合の報告
+description: Kagitaba の動作が README や期待と異なる場合に報告します。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        実物の保管庫、パスフレーズ、復号した JSON、秘密の値が映った画面は添付しないでください。再現には架空のデータを使ってください。
+        脆弱性の疑いがある場合は、この Issue ではなく SECURITY.md の手順で非公開に報告してください。
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: 秘密情報の確認
+      options:
+        - label: この報告に実物の保管庫、パスフレーズ、復号した内容を含めていません。
+          required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      description: 架空のデータで再現できる手順を書いてください。
+      placeholder: |
+        1. 架空の保管庫を「保管庫を開く」で選ぶ
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期待した結果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 実際の結果
+      description: 表示されたエラーの文言があれば書いてください。
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kagitaba の版またはコミット
+      placeholder: 0.1.0 または 3571a62
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS の版と CPU
+      placeholder: macOS 15.5 / Apple シリコン
+    validations:
+      required: true
+  - type: dropdown
+    id: schema
+    attributes:
+      label: 保管庫のスキーマ
+      options:
+        - スキーマ 2
+        - スキーマ 1
+        - 不明

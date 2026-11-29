@@ -1,0 +1,88 @@
+#!/bin/bash
+# 配布用の dmg を作る。Developer ID での署名・公証・staple・確かめまでを行う。GitHub Releases への公開はしない。
+#   tools/release.sh                → build/Kagitaba-<版>-<CPU>.dmg を作り、Apple の公証を通す
+#   tools/release.sh --no-notarize  → 署名した build/Kagitaba-<版>-<CPU>-unnotarized.dmg を作るところまで
+#                                     （dmg を公証に提出しない。署名の時刻印のために時刻印サーバーには接続する）
+# CPU はビルドした Mac のもの（arm64 など）で、その CPU の Mac でだけ動く。
+#
+# 前もって要るもの（どちらもログインキーチェーンに置く）：
+#   - Developer ID Application の証明書と秘密鍵
+#   - notarytool の認証情報（xcrun notarytool store-credentials で保存したもの）
+# 別のものを使うときは、環境変数 SIGN_IDENTITY・NOTARY_PROFILE で渡す。
+set -euo pipefail
+
+sign_identity="${SIGN_IDENTITY:-Developer ID Application: Yukimitsu Izawa (FJYY683YHH)}"
+notary_profile="${NOTARY_PROFILE:-developer-id-notary}"
+
+notarize=1
+case "${1:-}" in
+    "") ;;
+    --no-notarize) notarize=0 ;;
+    *) echo "使い方: $0 [--no-notarize]" >&2; exit 2 ;;
+esac
+
+cd "$(dirname "$0")/.."
+root="$PWD"
+
+# ビルド番号はコミット数なので、このリポジトリの完全な履歴が要る
+if [[ "$(git rev-parse --show-toplevel)" != "$(pwd -P)" || "$(git rev-parse --is-shallow-repository)" != false ]]; then
+    echo "このリポジトリの完全な履歴（浅いクローンでないもの）で実行してください。" >&2
+    exit 1
+fi
+# 配布物とコミットを対応させるため、手元の変更（未追跡のファイルを含む）が混じった状態では作らない
+status=$(git status --porcelain --untracked-files=normal)   # 取得に失敗したら set -e で止まる
+if [[ -n "$status" ]]; then
+    echo "コミットしていない変更があります。コミットしてから実行してください。" >&2
+    exit 1
+fi
+
+SIGN_IDENTITY="$sign_identity" ./build.sh
+
+app="$root/build/Kagitaba.app"
+# 作業場所の絶対パス（ユーザー名を含む）が実行ファイルに残っていれば配らない
+for exe in "$app/Contents/MacOS/Kagitaba" "$app/Contents/Helpers/agiledump"; do
+    if LC_ALL=C grep -a -q "$HOME" "$exe"; then
+        echo "$exe に作業場所のパスが残っています。" >&2
+        exit 1
+    fi
+done
+version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")"
+name="Kagitaba-$version-$(uname -m)"
+[[ $notarize == 1 ]] || name="$name-unnotarized"
+final="$root/build/$name.dmg"
+# 確かめ終えるまでは一時的な名前で作る。失敗しても、前に作った同じ名前の dmg を消さない
+dmg="$root/build/.$name.partial.dmg"
+trap 'rm -f "$dmg"' EXIT
+
+echo "▶ $final を作成"
+tools/make-dmg.sh "$app" "$dmg" "Kagitaba $version"
+codesign --force --timestamp --sign "$sign_identity" "$dmg"
+codesign --verify --verbose=2 "$dmg"
+
+if [[ $notarize == 0 ]]; then
+    mv -f "$dmg" "$final"
+    shasum -a 256 "$final"
+    echo "署名した dmg を作りました（公証はしていません）: $final"
+    exit 0
+fi
+
+echo "▶ 公証を申請（数分かかる）"
+# 通らなかったときも理由のログを出せるよう、notarytool の失敗でここでは止めない
+result="$(xcrun notarytool submit "$dmg" --keychain-profile "$notary_profile" --wait 2>&1)" || true
+echo "$result"
+if ! grep -q "status: Accepted" <<<"$result"; then
+    id="$(awk '/^ *id:/ { print $2; exit }' <<<"$result")"
+    echo "公証が通りませんでした。理由は次のログを見てください。" >&2
+    [[ -n "$id" ]] && xcrun notarytool log "$id" --keychain-profile "$notary_profile" >&2
+    exit 1
+fi
+
+echo "▶ 公証の結果を dmg に付ける"
+xcrun stapler staple "$dmg"
+
+echo "▶ 確かめ"
+xcrun stapler validate "$dmg"
+spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+mv -f "$dmg" "$final"
+shasum -a 256 "$final"
+echo "配布できる dmg ができました: $final"
