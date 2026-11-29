@@ -77,9 +77,17 @@ struct VaultDocument {
     }
     private struct Header: Decodable { let schema: Int }
     private struct Metadata: Decodable {
-        let id, status, source_base64, vault_title, vault_url, vault_category: String?
+        let id, status, source_base64, vault_title, vault_url: String?
         let deleted, index_deleted, item_deleted: Bool?
         let issues: [String]?
+    }
+    // vault_category は種類の表示にだけ使う。文字列でなければ指定なしとして扱い、保管庫の読み込みを止めない。
+    private struct Category: Decodable {
+        let vault_category: String?
+        init(from decoder: Decoder) throws {
+            vault_category = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .vault_category)
+        }
+        enum CodingKeys: String, CodingKey { case vault_category }
     }
     // 読み取り専用かどうかを決める typeName を、表示用のフィールドの型に左右されずに取り出す。
     private struct Source: Decodable {
@@ -139,7 +147,7 @@ struct VaultDocument {
                 // 編集できるかは救出時の元データの種類で決める。種類の表示も元データを優先し、
                 // 元データのない Kagitaba で作った項目だけ vault_category を使う。
                 let sourceCategory = source?.typeName ?? ""
-                let category = sourceCategory.isEmpty ? meta.vault_category ?? "" : sourceCategory
+                let category = sourceCategory.isEmpty ? (try? decoder.decode(Category.self, from: line))?.vault_category ?? "" : sourceCategory
                 let editable = meta.status == "recovered" && sourceCategory != "system.Tombstone"
                 let issues = meta.issues ?? []
                 // AgileDump は削除フラグが矛盾する項目や解釈できない項目で deleted を出力しない。

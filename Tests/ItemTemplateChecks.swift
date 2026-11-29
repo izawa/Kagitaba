@@ -144,6 +144,31 @@ extension RoundTrip {
         let raw = Draft(row: id, title: "構造", website: "", details: #"{"sections":[{"name":"kagitaba_custom","fields":[{"k":"string","n":"kagitaba_e","t":"","v":""}]}]}"#, rawMode: true)
         require(raw.labelsValid, "詳細 JSON の編集で欄の名前を検査した")
 
+        // 文字列でない vault_category があっても保管庫を開け、種類の指定なしとして扱う。
+        let odd = try document([#"{"kind":"item","status":"recovered","id":"V","vault_category":42,"details":{}}"#])
+        require(odd.entries.count == 1 && odd.entries[0].category == "" && odd.entries[0].editable, "文字列でない vault_category")
+
+        // 重複キーのある節や、追加した欄の節の欄に重複キーがあれば、見分けられないので欄を足さない。
+        for (source, what) in [(#"[{"name":"kagitaba_custom","title":"a","title":"b","fields":[]}]"#, "節の重複キー"),
+                               (#"[{"name":"kagitaba_custom","fields":[{"k":"string","n":"kagitaba_a","n":"kagitaba_b","t":"欄","v":""}]}]"#, "欄の重複キー"),
+                               (#"[1]"#, "オブジェクトでない節")] {
+            var dup = try document([#"{"kind":"item","status":"recovered","id":"D","details":{"sections":\#(source)}}"#])
+            let original = try dup.serialized()
+            do { try dup.change(dup.entries[0].id, .init(add: [.init(key: "z", label: "欄", concealed: false, value: "")])); fatalError("\(what)のある項目に欄を足した") } catch {}
+            require(try dup.serialized() == original, "\(what)のときに行を変えた")
+        }
+
+        // 値の変更で節の name を書き換えて、検証のときと別の節に足させない。
+        var moved = try document([#"{"kind":"item","status":"recovered","id":"W","details":{"sections":[{"name":"kagitaba_custom","fields":[]},{"name":"other","fields":[]}]}}"#])
+        let movedBefore = try moved.serialized()
+        do {
+            try moved.change(moved.entries[0].id, .init(fields: [.init(path: ["sections", "0", "name"], value: "renamed"),
+                                                                 .init(path: ["sections", "1", "name"], value: "kagitaba_custom")],
+                                                        add: [.init(key: "z", label: "欄", concealed: false, value: "")]))
+            fatalError("値の変更で追加先を変えた")
+        } catch {}
+        require(try moved.serialized() == movedBefore, "追加先を変える要求のあとも行を変えない")
+
         // 下書き：保存前の欄は消すだけ、保存済みの欄は削除として記録する。追加した欄の名前が空なら適用できない。
         let draft = Draft(row: id, title: "構造", website: "", details: try structured.details(id), rawMode: false)
         draft.addField(concealed: false)
