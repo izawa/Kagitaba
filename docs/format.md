@@ -49,15 +49,28 @@ Kagitaba は、上記のアーカイブを日常的に使う保管庫として�
 | `vault_title` | 項目の編集を適用したとき | 編集後のタイトル。表示では `source_base64` 内の `title` より優先する |
 | `vault_url` | 項目の編集を適用したとき | 編集後のウェブサイト。表示では `source_base64` 内の `location` より優先する |
 | `deleted` | ゴミ箱への移動と復元 | 現在のゴミ箱状態。救出時の値を上書きする |
-| `details` | 値の編集、詳細 JSON の編集 | 編集後の項目内容。JSON オブジェクトに限る |
+| `details` | 値の編集、欄の追加・改名・削除、詳細 JSON の編集 | 編集後の項目内容。JSON オブジェクトに限る |
+| `vault_category` | Kagitaba で項目を追加したとき | 項目の種類。`webforms.WebForm`、`securenotes.SecureNote`、`wallet.financial.CreditCard`、`wallet.computer.License` は、旧 1Password の `typeName` と同じ文字列。無線 LAN の `wireless.Router` は、旧 1Password の実例で確かめていない、Kagitaba が決めた名前 |
 
-`vault_title` と `vault_url` は Kagitaba 独自のフィールドである。編集を適用すると、値を変えていなくても両方を書き込む。`source_base64` は書き換えないので、救出時のタイトルとウェブサイトはそこに残る。
+`vault_title`、`vault_url`、`vault_category` は Kagitaba 独自のフィールドである。編集を適用すると、値を変えていなくても `vault_title` と `vault_url` を書き込む。`source_base64` は書き換えないので、救出時のタイトルとウェブサイトはそこに残る。種類の表示は `source_base64` 内の `typeName` を優先し、それがない項目（Kagitaba で追加した項目）だけ `vault_category` を使う。編集できるかどうかは `vault_category` に関係なく、`source_base64` 内の種別で決める。
+
+### 追加した欄
+
+Kagitaba の編集画面で足した欄は、`details.sections` の中の、`name` が `kagitaba_custom` の節（表示名は「追加した欄」）に入る。節がなければ末尾に作る。欄は次の形で、`n` は `kagitaba_` で始まる。名前の変更と削除は、この節の `kagitaba_` で始まる欄に限る。ほかの節の欄と、`details.fields`、`notesPlain` は、値の編集だけができる。
+
+```json
+{"name":"kagitaba_custom","title":"追加した欄","fields":[{"k":"string","n":"kagitaba_<識別子>","t":"<名前>","v":"<値>"}]}
+```
+
+`k` はテキストなら `string`、伏せ字なら `concealed` である。欄の追加・改名・削除でも、ほかの節の欄、未知のキーと値、数値の精度は保つ（空白や文字列のエスケープの書き方は変わることがある）。`sections` や節の `fields` が配列でない（`null` を含む）項目、追加した欄の節が2つ以上ある項目では、欄の追加・改名・削除を受け付けない。
 
 Kagitaba で項目を追加すると、編集画面で「変更を適用」した時点で、`summary` の直前に次の形の `item` 行を挿入する。救出元を持たないので、`path` と `source_base64` はない。キーの順序は決まっていない。
 
 ```json
-{"kind":"item","status":"recovered","id":"<ハイフンを除いた大文字の UUID>","vault_title":"…","vault_url":"…","details":{…}}
+{"kind":"item","status":"recovered","id":"<ハイフンを除いた大文字の UUID>","vault_title":"…","vault_url":"…","vault_category":"<種類>","details":{…}}
 ```
+
+`details` は選んだ種類の雛形から始まる。ログインは `fields` にユーザー名とパスワード、セキュアノートは `notesPlain` だけ、クレジットカード・ソフトウェアライセンス・無線 LAN は `sections` に種類ごとの欄を持つ。どの種類も `notesPlain` を持つ。
 
 Kagitaba で作った空の保管庫は、次の2行だけを持つ。救出元も救出時の集計もないので、`header` と `summary` にほかのフィールドはない。
 

@@ -57,7 +57,7 @@ if [[ ${1:-} == test ]]; then
     KAGITABA_INTEROP_ARCHIVE="$interop/agiledump.age" go test -count=1 ./...
     # 手作業確認用の架空の保管庫も、手順書どおりに読めることを確かめる。
     go run ./tools/fixture "$interop/manual" >/dev/null
-    swiftc "${swiftflags[@]}" Sources/Archive.swift Sources/Fields.swift Sources/Attachments.swift Sources/Clipboard.swift Sources/PasswordGenerator.swift Sources/Biometrics.swift Sources/Enrollment.swift Sources/Session.swift Tests/*.swift -o "$build/RoundTrip"
+    swiftc "${swiftflags[@]}" Sources/Archive.swift Sources/Fields.swift Sources/Attachments.swift Sources/Clipboard.swift Sources/PasswordGenerator.swift Sources/ItemTemplate.swift Sources/Biometrics.swift Sources/Enrollment.swift Sources/Session.swift Tests/*.swift -o "$build/RoundTrip"
     "$build/RoundTrip" "$interop/agiledump.age" "$interop/kagitaba.age" "$interop/manual/手作業確認用.age"
 fi
 if [[ ${1:-} == fixture ]]; then

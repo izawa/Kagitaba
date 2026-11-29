@@ -6,6 +6,8 @@ import CryptoKit
 @MainActor
 final class Draft: ObservableObject, Identifiable {
     let row: Int?
+    /// 新しい項目の種類。既存の項目を編集するときは nil。
+    let template: ItemTemplate?
     let rawMode: Bool
     @Published var title: String
     @Published var website: String
@@ -13,14 +15,47 @@ final class Draft: ObservableObject, Identifiable {
     @Published var fields: [VaultField]
     @Published var reveal = false
     @Published var error = ""
+    /// 削除する、保存済みの追加した欄のオブジェクトのパス。編集を始めた時点の添字で持つ。
+    @Published private(set) var removed: [[String]] = []
 
-    init(row: Int?, title: String, website: String, details: String, rawMode: Bool) {
+    init(row: Int?, template: ItemTemplate? = nil, title: String, website: String, details: String, rawMode: Bool) {
         self.row = row
+        self.template = template
         self.rawMode = rawMode
         self.title = title
         self.website = website
         raw = details
         fields = VaultField.read(details)
+    }
+
+    func addField(concealed: Bool) {
+        fields.append(.new(concealed: concealed))
+    }
+
+    /// 追加した欄を消す。まだ保存していない欄は下書きから消すだけ。
+    func removeField(_ id: [String]) {
+        guard let index = fields.firstIndex(where: { $0.id == id }), fields[index].custom else { return }
+        let field = fields.remove(at: index)
+        if !field.isNew { removed.append(field.objectPath) }
+    }
+
+    /// 追加した欄の名前が空でないか。空なら適用できない。詳細 JSON を直接編集するときは検査しない。
+    var labelsValid: Bool {
+        rawMode || fields.allSatisfy { !$0.custom || !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// 下書きを、保管庫に適用する変更にする。パスはすべて編集を始めた時点の details を指す。
+    var changes: VaultDocument.Change {
+        if rawMode { return .init(title: title, website: website, details: raw) }
+        let existing = fields.filter { !$0.isNew }
+        let added = fields.compactMap { field in field.newKey.map { (field, $0) } }.map { field, key in
+            VaultDocument.FieldAdd(key: key, label: field.label.trimmingCharacters(in: .whitespacesAndNewlines), concealed: field.concealed, value: field.value)
+        }
+        let renamed = existing.filter { $0.custom && $0.renamed }.map {
+            VaultDocument.FieldRename(path: $0.objectPath, label: $0.label.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return .init(fields: existing.filter(\.changed).map { .init(path: $0.path, value: $0.value) }, title: title, website: website,
+                     rename: renamed.isEmpty ? nil : renamed, remove: removed.isEmpty ? nil : removed, add: added.isEmpty ? nil : added)
     }
 }
 
@@ -312,12 +347,13 @@ final class VaultSession: ObservableObject {
         }
     }
 
-    func startEdit(new: Bool = false, raw: Bool = false) {
-        guard !busy, !screenLocked, !changingPassphrase, preview == nil, draft == nil, var doc = document else { return }
+    /// new に種類を渡すと、その雛形で新しい項目を作る下書きを開く。保管庫には適用するまで足さない。
+    func startEdit(new template: ItemTemplate? = nil, raw: Bool = false) {
+        guard !busy, !screenLocked, !changingPassphrase, preview == nil, draft == nil, let doc = document else { return }
         do {
-            if new {
-                let id = try doc.add()
-                draft = Draft(row: nil, title: "", website: "", details: try doc.details(id), rawMode: false)
+            if let template {
+                let details = String(decoding: try JSONSerialization.data(withJSONObject: template.details), as: UTF8.self)
+                draft = Draft(row: nil, template: template, title: "", website: "", details: details, rawMode: false)
             } else if let entry = current, entry.editable {
                 draft = Draft(row: entry.id, title: entry.title, website: entry.website, details: try doc.details(entry.id), rawMode: raw)
             }
@@ -326,7 +362,7 @@ final class VaultSession: ObservableObject {
 
     func apply(_ draft: Draft, _ changes: VaultDocument.Change) throws {
         guard !busy, !screenLocked, !changingPassphrase, var doc = document else { throw VaultError.format }
-        let id = try draft.row ?? doc.add()
+        let id = try draft.row ?? doc.add(draft.template ?? .login)
         try doc.change(id, changes)
         document = doc
         dirty = true

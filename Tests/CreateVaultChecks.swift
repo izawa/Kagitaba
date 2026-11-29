@@ -28,7 +28,7 @@ extension RoundTrip {
         do { _ = try VaultCodec.transform(1, VaultFile.read(file), Data("誤り".utf8)); fatalError("誤ったパスフレーズで開けた") } catch VaultError.unlock {}
 
         // 最初の項目を追加して保存し、開き直す。
-        session.startEdit(new: true)
+        session.startEdit(new: .login)
         guard let draft = session.draft else { fatalError("最初の項目の追加") }
         draft.title = "最初の項目"
         try session.apply(draft, .init(title: draft.title, website: ""))

@@ -28,7 +28,16 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let file = submenu("ファイル", in: menu)
         command("保管庫を開く…", #selector(choose), "o", in: file)
         command("空の保管庫を作る…", #selector(createVault), "", in: file)
-        command("項目を追加", #selector(add), "n", in: file)
+        // 「項目を追加」は種類を選ぶ下位メニュー。⌘N はログイン。
+        let add = NSMenuItem(title: "項目を追加", action: nil, keyEquivalent: "")
+        add.submenu = NSMenu(title: "項目を追加")
+        for template in ItemTemplate.allCases {
+            let item = NSMenuItem(title: template.name, action: #selector(addItem(_:)), keyEquivalent: template == .login ? "n" : "")
+            item.target = self
+            item.representedObject = template.rawValue
+            add.submenu?.addItem(item)
+        }
+        file.addItem(add)
         file.addItem(.separator())
         command("保存", #selector(save), "s", in: file)
         command("別名で保存…", #selector(saveCopy), "S", in: file)
@@ -194,7 +203,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func createVault() { session.beginCreateVault() }
     @objc func save() { session.save(asCopy: false) }
     @objc func saveCopy() { session.save(asCopy: true) }
-    @objc func add() { session.startEdit(new: true) }
+    @objc func addItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let template = ItemTemplate(rawValue: raw) else { return }
+        session.startEdit(new: template)
+    }
     @objc func lock() { if session.canClose() { session.lock() } }
     func windowShouldClose(_ sender: NSWindow) -> Bool { session.canClose() }
     func windowWillClose(_ notification: Notification) { session.lock() }

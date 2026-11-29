@@ -154,7 +154,12 @@ struct VaultView: View {
             HStack {
                 Text("\(filtered.count) 件").foregroundStyle(.secondary)
                 Spacer()
-                Button { session.startEdit(new: true) } label: { Image(systemName: "plus") }
+                Menu {
+                    ForEach(ItemTemplate.allCases) { template in
+                        Button(template.name) { session.startEdit(new: template) }
+                    }
+                } label: { Image(systemName: "plus") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .help("項目を追加").accessibilityLabel("項目を追加")
             }.padding(.bottom, 12)
         }.padding(.horizontal, 14).background(Color(nsColor: .windowBackgroundColor))
@@ -333,7 +338,7 @@ private struct EditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(draft.row == nil ? "項目を追加" : "項目を編集").font(.title2.bold())
+            Text(draft.template.map { "\($0.name)を追加" } ?? "項目を編集").font(.title2.bold())
             TextField("タイトル", text: $draft.title).textFieldStyle(.roundedBorder)
             TextField("ウェブサイト（任意）", text: $draft.website).textFieldStyle(.roundedBorder)
             if draft.rawMode {
@@ -344,7 +349,16 @@ private struct EditorView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach($draft.fields) { $field in
-                            Text(field.label).font(.caption).foregroundStyle(.secondary)
+                            if field.custom {
+                                // 追加した欄だけ、名前を変えたり消したりできる。
+                                HStack {
+                                    TextField("欄の名前", text: $field.label).textFieldStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                                    Button { draft.removeField(field.id) } label: { Image(systemName: "minus.circle") }
+                                        .buttonStyle(.borderless).help("この欄を削除").accessibilityLabel("「\(field.label)」の欄を削除")
+                                }
+                            } else {
+                                Text(field.label).font(.caption).foregroundStyle(.secondary)
+                            }
                             HStack {
                                 if draft.reveal {
                                     TextField(field.label, text: $field.value, axis: .vertical).lineLimit(1...8).textFieldStyle(.roundedBorder)
@@ -359,6 +373,10 @@ private struct EditorView: View {
                                 }
                             }
                         }
+                        Menu("欄を追加") {
+                            Button("テキストの欄") { draft.addField(concealed: false) }
+                            Button("伏せ字の欄") { draft.addField(concealed: true) }
+                        }.fixedSize()
                     }
                 }
             }
@@ -367,12 +385,11 @@ private struct EditorView: View {
                 Spacer()
                 Button("キャンセル") { session.draft = nil }.keyboardShortcut(.cancelAction)
                 Button("変更を適用") {
-                    let updates = draft.fields.filter { $0.changed }.map { VaultDocument.StringEdit(path: $0.path, value: $0.value) }
                     do {
-                        try session.apply(draft, .init(fields: draft.rawMode ? nil : updates, title: draft.title, website: draft.website,
-                                                       details: draft.rawMode ? draft.raw : nil))
+                        try session.apply(draft, draft.changes)
                     } catch { draft.error = (error as? VaultError)?.localizedDescription ?? VaultError.invalidDetails.localizedDescription }
-                }.buttonStyle(.borderedProminent).disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.buttonStyle(.borderedProminent)
+                    .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.labelsValid)
             }
         }.padding(24).frame(width: 540, height: 485).disableAutocorrection(true)
     }

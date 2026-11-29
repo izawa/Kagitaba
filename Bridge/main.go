@@ -14,7 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sort"
 	"strconv"
+	"strings"
 	"unsafe"
 
 	"filippo.io/age"
@@ -138,6 +140,169 @@ func replaceString(raw json.RawMessage, path []string, value string) (json.RawMe
 	return nil, invalid
 }
 
+// Kagitaba で追加した欄を入れる節の内部名と、追加した欄の内部名の接頭辞。
+const customSection = "kagitaba_custom"
+const customPrefix = "kagitaba_"
+
+type fieldAdd struct {
+	Key       string `json:"key"`
+	Label     string `json:"label"`
+	Concealed bool   `json:"concealed"`
+	Value     string `json:"value"`
+}
+
+type fieldRename struct {
+	Path  []string `json:"path"`
+	Label string   `json:"label"`
+}
+
+// restructure は、Kagitaba で追加した欄の節だけを、改名、削除、追加の順に変える。
+// 削除と改名のパスは ["sections", 節, "fields", 欄] で、編集を始めた時点の添字を指す。削除は添字の大きい順に行う。
+// それ以外の節や欄、数値などの未知の値は RawMessage のまま保つ。不正な操作が1つでもあれば全体を失敗させる。
+func restructure(raw json.RawMessage, renames []fieldRename, removes [][]string, adds []fieldAdd) (json.RawMessage, error) {
+	details, err := object(raw)
+	if err != nil {
+		return nil, err
+	}
+	sections, err := array(details, "sections")
+	if err != nil {
+		return nil, err
+	}
+	custom := -1
+	for i, section := range sections {
+		if stringMember(section, "name") == customSection {
+			if custom >= 0 {
+				return nil, invalid
+			}
+			custom = i
+		}
+	}
+	var sectionObj map[string]json.RawMessage
+	var fields []json.RawMessage
+	names := map[string]bool{}
+	if custom >= 0 {
+		if sectionObj, err = object(sections[custom]); err != nil {
+			return nil, err
+		}
+		if fields, err = array(sectionObj, "fields"); err != nil {
+			return nil, err
+		}
+		for _, field := range fields {
+			names[stringMember(field, "n")] = true
+		}
+	}
+	// 追加した欄だけを指すパスを、追加した欄の添字に直す。
+	index := func(path []string) (int, error) {
+		if custom < 0 || len(path) != 4 || path[0] != "sections" || path[1] != strconv.Itoa(custom) || path[2] != "fields" {
+			return 0, invalid
+		}
+		j, err := strconv.Atoi(path[3])
+		if err != nil || j < 0 || j >= len(fields) || strconv.Itoa(j) != path[3] {
+			return 0, invalid
+		}
+		if _, err := object(fields[j]); err != nil {
+			return 0, err // 変える欄に重複したキーがあれば受け付けない
+		}
+		if !strings.HasPrefix(stringMember(fields[j], "n"), customPrefix) {
+			return 0, invalid
+		}
+		return j, nil
+	}
+	for _, rename := range renames {
+		j, err := index(rename.Path)
+		if err != nil || rename.Label == "" {
+			return nil, invalid
+		}
+		field, err := object(fields[j])
+		if err != nil {
+			return nil, err
+		}
+		field["t"], _ = json.Marshal(rename.Label)
+		if fields[j], err = json.Marshal(field); err != nil {
+			return nil, err
+		}
+	}
+	targets := map[int]bool{}
+	for _, path := range removes {
+		j, err := index(path)
+		if err != nil || targets[j] {
+			return nil, invalid
+		}
+		targets[j] = true
+	}
+	order := make([]int, 0, len(targets))
+	for j := range targets {
+		order = append(order, j)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(order)))
+	for _, j := range order {
+		fields = append(fields[:j], fields[j+1:]...)
+	}
+	keys := map[string]bool{}
+	for _, add := range adds {
+		if add.Key == "" || add.Label == "" || keys[add.Key] || names[customPrefix+add.Key] {
+			return nil, invalid
+		}
+		keys[add.Key] = true
+		kind := "string"
+		if add.Concealed {
+			kind = "concealed"
+		}
+		field, err := json.Marshal(map[string]string{"k": kind, "n": customPrefix + add.Key, "t": add.Label, "v": add.Value})
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, field)
+	}
+	if custom < 0 {
+		if len(adds) == 0 {
+			return nil, invalid
+		}
+		sectionObj = map[string]json.RawMessage{}
+		sectionObj["name"], _ = json.Marshal(customSection)
+		sectionObj["title"], _ = json.Marshal("追加した欄")
+		sections = append(sections, nil)
+		custom = len(sections) - 1
+	}
+	if sectionObj["fields"], err = json.Marshal(fields); err != nil {
+		return nil, err
+	}
+	if sections[custom], err = json.Marshal(sectionObj); err != nil {
+		return nil, err
+	}
+	if details["sections"], err = json.Marshal(sections); err != nil {
+		return nil, err
+	}
+	return json.Marshal(details)
+}
+
+// array は obj[key] を配列として読む。キーがなければ空の配列、あって配列でなければ（null を含む）不正とする。
+func array(obj map[string]json.RawMessage, key string) ([]json.RawMessage, error) {
+	found, ok := obj[key]
+	if !ok {
+		return nil, nil
+	}
+	trimmed := bytes.TrimSpace(found)
+	var list []json.RawMessage
+	if len(trimmed) == 0 || trimmed[0] != '[' || json.Unmarshal(trimmed, &list) != nil {
+		return nil, invalid
+	}
+	return list, nil
+}
+
+// stringMember は、オブジェクトの key（大文字・小文字を区別する）の文字列値を返す。なければ空文字列。
+func stringMember(raw json.RawMessage, key string) string {
+	obj, err := object(raw)
+	if err != nil {
+		return ""
+	}
+	var value string
+	if json.Unmarshal(obj[key], &value) != nil {
+		return ""
+	}
+	return value
+}
+
 // 対象行だけを処理する。数値を含む未知の値は RawMessage のまま再出力する。
 func item(data, request []byte) ([]byte, error) {
 	row, err := object(data)
@@ -162,8 +327,11 @@ func item(data, request []byte) ([]byte, error) {
 		} `json:"fields"`
 		Website *string `json:"website"`
 		Title   *string `json:"title"`
-		Details *string `json:"details"`
-		Deleted *bool   `json:"deleted"`
+		Details *string       `json:"details"`
+		Deleted *bool         `json:"deleted"`
+		Rename  []fieldRename `json:"rename"`
+		Remove  [][]string    `json:"remove"`
+		Add     []fieldAdd    `json:"add"`
 	}
 	if err := json.Unmarshal(request, &edit); err != nil {
 		return nil, invalid
@@ -177,6 +345,16 @@ func item(data, request []byte) ([]byte, error) {
 	if edit.Deleted != nil {
 		row["deleted"], _ = json.Marshal(*edit.Deleted)
 	}
+	structural := len(edit.Rename)+len(edit.Remove)+len(edit.Add) > 0
+	if edit.Details != nil && structural {
+		return nil, invalid // 詳細 JSON の全体の置き換えと欄の追加・削除は同時に受け付けない
+	}
+	if structural {
+		// 改名と削除の対象は、値を変える前の details で確かめる（値の変更で内部名を書き換えて対象を広げさせない）。
+		if _, err := restructure(row["details"], edit.Rename, edit.Remove, edit.Add); err != nil {
+			return nil, err
+		}
+	}
 	if edit.Details != nil {
 		raw := bytes.TrimSpace([]byte(*edit.Details))
 		if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
@@ -189,6 +367,13 @@ func item(data, request []byte) ([]byte, error) {
 			return nil, invalid
 		}
 		updated, err := replaceString(row["details"], field.Path, field.Value)
+		if err != nil {
+			return nil, err
+		}
+		row["details"] = updated
+	}
+	if structural {
+		updated, err := restructure(row["details"], edit.Rename, edit.Remove, edit.Add)
 		if err != nil {
 			return nil, err
 		}

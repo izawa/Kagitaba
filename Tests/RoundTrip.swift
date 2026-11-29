@@ -26,6 +26,8 @@ import Darwin
         try await checkClipboard()
         try await checkAutoLock(at: root.appendingPathComponent("自動ロック試験.age"), original: original, password: String(decoding: pass, as: UTF8.self))
         try checkRemovalAndSearch()
+        try checkItemTemplates()
+        try await checkTemplateSession(at: root.appendingPathComponent("種類の試験.age"), original: original, password: String(decoding: pass, as: UTF8.self))
         try checkEnrollmentCrypto()
         try await checkBiometricUnlock(in: root, original: original, password: String(decoding: pass, as: UTF8.self))
         try await checkBiometricResume(at: root.appendingPathComponent("指紋試験.age"), original: original, password: String(decoding: pass, as: UTF8.self))

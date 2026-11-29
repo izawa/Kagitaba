@@ -1,22 +1,60 @@
 import Foundation
 
 struct VaultField: Identifiable {
+    /// Kagitaba で追加した欄を入れる節の内部名と、追加した欄の内部名の接頭辞（Bridge/main.go と同じ）。
+    static let customSection = "kagitaba_custom"
+    static let customPrefix = "kagitaba_"
+
+    /// 値のパス。まだ保存していない新しい欄では、JSON のパスと重ならない下書き用のもの。
     let path: [String]
-    let label: String
+    /// まだ保存していない新しい欄の、下書きの識別子。保存済みの欄では nil。
+    let newKey: String?
+    let originalLabel: String
+    var label: String
     let original: String
     var value: String
     /// 生成ボタンを出すパスワードの欄か。
     var canGeneratePassword = false
+    /// Kagitaba で追加した欄か。追加した欄だけ、名前の変更と削除ができる。
+    var custom = false
+    /// 伏せ字の欄か（追加するときに選ぶ）。
+    var concealed = false
     var id: [String] { path }
 
+    var isNew: Bool { newKey != nil }
+    /// 欄のオブジェクトのパス（値のパスから末尾の "v" を除いたもの）。名前の変更と削除で使う。
+    var objectPath: [String] { Array(path.dropLast()) }
     var changed: Bool { !original.utf8.elementsEqual(value.utf8) }
+    var renamed: Bool { !originalLabel.utf8.elementsEqual(label.utf8) }
+
+    init(path: [String], label: String, original: String, value: String, canGeneratePassword: Bool = false, custom: Bool = false,
+         concealed: Bool = false, newKey: String? = nil) {
+        self.path = path
+        self.newKey = newKey
+        originalLabel = label
+        self.label = label
+        self.original = original
+        self.value = value
+        self.canGeneratePassword = canGeneratePassword
+        self.custom = custom
+        self.concealed = concealed
+    }
+
+    /// 下書きに足す新しい欄。
+    static func new(concealed: Bool) -> VaultField {
+        let key = UUID().uuidString
+        // パスは id にだけ使う。JSON のキーにはならない文字（改行）を含めて、既存の欄のパスと重ならないようにする。
+        return VaultField(path: ["\n新しい欄", key], label: concealed ? "新しい伏せ字の欄" : "新しい欄", original: "", value: "",
+                          custom: true, concealed: concealed, newKey: key)
+    }
 
     static func read(_ details: String) -> [VaultField] {
         guard let root = try? JSONSerialization.jsonObject(with: Data(details.utf8)) as? [String: Any] else { return [] }
         var result = [VaultField]()
-        func append(_ path: [String], _ label: String, _ value: Any?, password: Bool = false) {
+        func append(_ path: [String], _ label: String, _ value: Any?, password: Bool = false, custom: Bool = false, concealed: Bool = false) {
             if let text = value as? String {
-                result.append(VaultField(path: path, label: label, original: text, value: text, canGeneratePassword: password))
+                result.append(VaultField(path: path, label: label, original: text, value: text, canGeneratePassword: password,
+                                         custom: custom, concealed: concealed))
             }
         }
         for (i, element) in (root["fields"] as? [Any] ?? []).enumerated() {
@@ -32,12 +70,15 @@ struct VaultField: Identifiable {
         }
         for (i, element) in (root["sections"] as? [Any] ?? []).enumerated() {
             guard let section = element as? [String: Any] else { continue }
+            let customSection = section["name"] as? String == Self.customSection
             for (j, element) in (section["fields"] as? [Any] ?? []).enumerated() {
                 guard let field = element as? [String: Any] else { continue }
                 let title = field["t"] as? String ?? field["n"] as? String ?? "フィールド \(j+1)"
+                let concealed = field["k"] as? String == "concealed"
                 // 伏せ字の欄（k: concealed）でも PIN などがあるので、内部名が password のものに限る。
-                let password = field["k"] as? String == "concealed" && field["n"] as? String == "password"
-                append(["sections", String(i), "fields", String(j), "v"], title, field["v"], password: password)
+                let password = concealed && field["n"] as? String == "password"
+                let custom = customSection && (field["n"] as? String)?.hasPrefix(Self.customPrefix) == true
+                append(["sections", String(i), "fields", String(j), "v"], title, field["v"], password: password, custom: custom, concealed: concealed)
             }
         }
         for key in root.keys.sorted() {
@@ -52,9 +93,10 @@ extension Entry {
         switch category {
         case "webforms.WebForm": return "ログイン"
         case "securenotes.SecureNote": return "セキュアノート"
-        case "software.License": return "ライセンス"
+        case "software.License", "wallet.computer.License": return "ライセンス"
         case "wallet.financial.CreditCard": return "カード"
         case "identities.Identity": return "個人情報"
+        case "wireless.Router": return "無線 LAN"
         case "system.Tombstone": return "削除記録"
         case "": return "項目"
         default: return category

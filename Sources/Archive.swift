@@ -77,7 +77,7 @@ struct VaultDocument {
     }
     private struct Header: Decodable { let schema: Int }
     private struct Metadata: Decodable {
-        let id, status, source_base64, vault_title, vault_url: String?
+        let id, status, source_base64, vault_title, vault_url, vault_category: String?
         let deleted, index_deleted, item_deleted: Bool?
         let issues: [String]?
     }
@@ -93,12 +93,20 @@ struct VaultDocument {
         }
     }
     struct StringEdit: Encodable { let path: [String]; let value: String }
+    /// Kagitaba で追加した欄の名前の変更。path は欄のオブジェクトのパス（["sections", 節, "fields", 欄]）。
+    struct FieldRename: Encodable { let path: [String]; let label: String }
+    /// 欄の追加。Kagitaba で追加した欄の節に入る。
+    struct FieldAdd: Encodable { let key: String; let label: String; let concealed: Bool; let value: String }
     struct Change: Encodable {
         var fields: [StringEdit]? = nil
         var title: String? = nil
         var website: String? = nil
         var details: String? = nil
         var deleted: Bool? = nil
+        var rename: [FieldRename]? = nil
+        /// 削除する、Kagitaba で追加した欄のオブジェクトのパス。
+        var remove: [[String]]? = nil
+        var add: [FieldAdd]? = nil
     }
 
     private var lines: [Data]
@@ -128,8 +136,11 @@ struct VaultDocument {
                 guard let meta = try? decoder.decode(Metadata.self, from: line) else { throw VaultError.format }
                 let source = meta.source_base64.flatMap { Data(base64Encoded: $0) }
                     .flatMap { try? decoder.decode(Source.self, from: $0) }
-                let category = source?.typeName ?? ""
-                let editable = meta.status == "recovered" && category != "system.Tombstone"
+                // 編集できるかは救出時の元データの種類で決める。種類の表示も元データを優先し、
+                // 元データのない Kagitaba で作った項目だけ vault_category を使う。
+                let sourceCategory = source?.typeName ?? ""
+                let category = sourceCategory.isEmpty ? meta.vault_category ?? "" : sourceCategory
+                let editable = meta.status == "recovered" && sourceCategory != "system.Tombstone"
                 let issues = meta.issues ?? []
                 // AgileDump は削除フラグが矛盾する項目や解釈できない項目で deleted を出力しない。
                 let undetermined = meta.deleted == nil && issues.contains { ["deletion_conflict", "item_deletion_unknown"].contains($0) }
@@ -166,15 +177,14 @@ struct VaultDocument {
         entries[index].usernames = Self.usernames(in: lines[id])
     }
 
-    mutating func add() throws -> Int {
+    /// 種類を選んで新しい項目を作る。種類は Kagitaba 独自のフィールド vault_category に書く。
+    mutating func add(_ template: ItemTemplate = .login) throws -> Int {
         let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let id = lines.count - 1
         let row: [String: Any] = ["kind": "item", "status": "recovered", "id": uuid, "vault_title": "新規項目",
-                                  "details": ["fields": [["name": "username", "designation": "username", "value": ""],
-                                                         ["name": "password", "designation": "password", "type": "P", "value": ""]],
-                                              "notesPlain": ""] as [String: Any]]
+                                  "vault_category": template.typeName, "details": template.details]
         lines.insert(try JSONSerialization.data(withJSONObject: row), at: id)
-        entries.append(Entry(id: id, uuid: uuid, title: "新規項目", website: "", category: "", deleted: false, editable: true, status: "recovered"))
+        entries.append(Entry(id: id, uuid: uuid, title: "新規項目", website: "", category: template.typeName, deleted: false, editable: true, status: "recovered"))
         return id
     }
 
