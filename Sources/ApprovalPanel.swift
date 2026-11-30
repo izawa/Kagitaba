@@ -52,7 +52,13 @@ final class ApprovalPanel: NSObject {
             buttons = [NSButton(title: "オリジンをコピー", target: self, action: #selector(copyOrigin)), cancel]
         } else {
             if request.candidates.count == 1, let only = request.candidates.first {
-                rows.append(label("入力する項目：\(only.title)（\(only.username)）"))
+                // 長い名前でパネルが画面より高くならないよう、2行で打ち切る。ユーザー名は省かれないよう別の行に出す。
+                for text in ["入力する項目：\(only.title)", "ユーザー名：\(only.username)"] {
+                    let line = label(text)
+                    line.maximumNumberOfLines = 2
+                    line.lineBreakMode = .byTruncatingTail
+                    rows.append(line)
+                }
             } else {
                 // 表示名が重なっても取り違えないよう、各項目に候補の添字を持たせる（addItems(withTitles:) は同名を一つにまとめる）。
                 let popup = NSPopUpButton()
