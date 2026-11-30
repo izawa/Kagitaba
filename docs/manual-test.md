@@ -212,3 +212,40 @@ build/agiledump dump "$dir/sample.agilekeychain" "$dir/sample.age"
 - [ ] `dump` を実行する → 集計が表示され、終了コードは 1 になる（添付が要確認のため）。
 - [ ] Kagitaba で `$dir/sample.age` を開く → 「項目」に 5 件、「ゴミ箱」に 1 件が並ぶ（タイトルはすべて「架空の標題」）。
 - [ ] 「項目」の一覧で「添付のある項目のみ」をオンにする → 1 件になり、その項目に添付が1つある。
+
+## 16. Chrome 拡張機能からの入力
+
+本体とネイティブホストは互いの Developer ID の署名（Team ID `FJYY683YHH`）を確かめるので、この節にはそのチームの Developer ID で署名したビルドが要る。アドホック署名のビルドでは、拡張機能のボタンを押すと「Kagitaba が起動していないか、連携を入れていません」となる。ページ、保管庫、確認用の Chrome の準備は次のとおりである。保管庫のパスフレーズは「結合確認用の架空の合言葉」で、架空のログイン項目が3件入っている。確認用の Chrome は、手元のページの自己署名の証明書を受け入れる設定で、普段とは別のプロファイルで起動する。
+
+```sh
+SIGN_IDENTITY="Developer ID Application: …" ./build.sh
+tools/browser-check/setup.sh
+python3 build/browser-check/server.py & server_pid=$!
+open -n build/Kagitaba.app
+open -na "Google Chrome" --args --user-data-dir="$PWD/build/browser-check/profile" --no-first-run --ignore-certificate-errors https://localhost:8443/
+```
+
+| ページ | 一致する項目 |
+|---|---|
+| `https://localhost:8443/` | 結合試験 甲（alice-test）、結合試験 乙（bob-test） |
+| `https://127.0.0.1:8443/` | 結合試験 丙（carol-test） |
+| `https://none.localhost:8443/` | なし |
+
+- [ ] Kagitaba で `build/browser-check/結合確認用.age` を開き、「Kagitaba」→「Chrome 拡張機能と連携する」を選ぶ → エラーは出ず、メニューの項目に印が付く。
+- [ ] 本体が書いた登録ファイルを、確認用のプロファイルにも写す（本体が書くのは普段のプロファイルの置き場所だけである）。
+
+  ```sh
+  mkdir -p build/browser-check/profile/NativeMessagingHosts
+  cp ~/Library/Application\ Support/Google/Chrome/NativeMessagingHosts/org.izawa.kagitaba.json build/browser-check/profile/NativeMessagingHosts/
+  ```
+
+- [ ] 「Kagitaba」→「Chrome 拡張機能のフォルダを表示」を選び、「パスをコピー」を押す。確認用の Chrome の `chrome://extensions` で「デベロッパー モード」を入れ、「パッケージ化されていない拡張機能を読み込む」を押し、⌘⇧G でパスを貼り付けて選ぶ → 「Kagitaba」が ID `iaigmcmehiloohcfbcnaldoiimackmbe` で入る。
+- [ ] `https://localhost:8443/` で「Kagitaba」のボタンを押す → Chrome の前に承認のパネルが出る。宛先は `https://localhost:8443` で、選択肢に「結合試験 甲（alice-test）」と「結合試験 乙（bob-test）」がある。既定のボタンは「キャンセル」である。
+- [ ] Return を押す → パネルが閉じ、フォームには何も入らない。
+- [ ] もう一度ボタンを押し、「結合試験 乙」を選んでマウスで「承認」を押す → ユーザー名に bob-test、パスワードの欄に伏せ字の値が入る。フォームは送信されない。
+- [ ] `https://127.0.0.1:8443/` でボタンを押す → パネルに「入力する項目：結合試験 丙（carol-test）」が出る。Esc を押すとパネルが閉じ、何も入らない。もう一度ボタンを押して「承認」を押すと carol-test が入る。
+- [ ] `https://none.localhost:8443/` でボタンを押す → パネルに「このオリジンに一致する項目はありません」と「オリジンをコピー」のボタンが出る。「キャンセル」を押すと、ボタンに「!」が付き、説明は「取り消しました」になる。
+- [ ] `https://localhost:8443/` を再読み込みしてボタンを押し、パネルが出ているあいだに別のタブを選ぶ → パネルが閉じる。元の `https://localhost:8443/` のタブに戻ると、そのタブのボタンの説明は「タブが切り替わりました」になっている。
+- [ ] Kagitaba を5分以上操作せずに置いてから、ボタンを押す → 保管庫がロックされ、ボタンの説明は「Kagitaba の保管庫が開いていないか、ロックされています」になる。
+- [ ] ⌘Q で Kagitaba を終了してから、ボタンを押す → ボタンの説明は「Kagitaba が起動していないか、連携を入れていません」になる。
+- [ ] 後片付けとして、確認用の Chrome を閉じ、ページを止める（ページを起動したシェルで `kill "$server_pid"`）。普段の Chrome に拡張機能を入れないなら、Kagitaba を起動し直して「Chrome 拡張機能と連携する」を切る → 本体が登録ファイルを消す。

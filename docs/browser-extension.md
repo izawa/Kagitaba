@@ -67,8 +67,9 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 1. ディレクトリが自分の所有のディレクトリ（シンボリックリンクでない）で、権限が 0700 であることを確かめる（なければ作る）。
 2. パスが終端の NUL を含めて104バイトを超えるときは、連携を有効にできない旨を表示する。
 3. 同じディレクトリの `browser.lock` に `flock` で排他ロックをかける。取れなければ別の Kagitaba が待ち受けているので、パスに触れずに連携を止める。ロックは待ち受けをやめるまで持つ。ロックを取れたら、既存のパスがあれば、シンボリックリンクをたどらずに調べ、自分の所有のソケットのときだけ消してから `bind` する。それ以外のファイルがあれば、消さずに連携を止める。
-4. 書き込みで `SIGPIPE` を受けて本体が終了しないよう、受け付けたソケットに `SO_NOSIGPIPE` を設定する。
+4. 書き込みで `SIGPIPE` を受けて本体が終了しないよう、受け付けたソケットに `SO_NOSIGPIPE` を設定する。応答の書き込みで本体を長く止めないよう、送信には2秒の期限を付ける。
 5. 相手の確認に失敗したら、何も読まずに接続を閉じる。
+6. 同時に受け付ける接続は4件までとする。一つの操作は承認を待つ2分と `take` までの10秒で終わるので、受け付けてから150秒たった接続は、途中でも閉じて枠を空ける。読み取りは接続ごとのスレッドで行い、一件の処理が終わってから次を読む。
 
 ネイティブホストも本体の署名を確かめ、合わなければソケットには何も送らず、拡張機能に `app_unavailable` を返して終了する。この確認も同じ理由で完全ではないが、すり抜けた偽の本体が得るのは宛先のオリジンだけで、秘密は渡らない。
 
@@ -96,7 +97,7 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 入力は、秘密を含まない準備（`prepare`）と、秘密の受け取り（`take`）の二段で行う。承認したときに秘密を返さず、Chrome が元の文書を前面に表示していることを確かめ直してから一度だけ返す。
 
 1. 利用者がツールバーのボタン（またはそのショートカット）を押す。拡張機能は、タブの URL の scheme が `https:` であることを確かめる（`blob:https://…` などは、URL から取り出したオリジンが HTTPS でも対象外にする）。
-2. 拡張機能は `activeTab` の権限で、最上位のフレーム（`frameIds: [0]`）にフォームを調べるスクリプトを入れる。スクリプトは、文書のオリジンがタブの URL のオリジンと一致し、条件に合うフォームが一つだけあることを確かめ、その要素を拡張機能の隔離された実行環境（isolated world）に、操作ごとに控える。フォームの条件は「第一段で作るもの」に加えて、パスワードの欄の `autocomplete` が `new-password` でないこと、フォームに関連付いた送信ボタンのどれかが外部や GET で送信するもの（`formaction`、`formmethod`）でないことである。拡張機能は、Chrome が返す文書の ID（`documentId`）と、タブとウインドウの ID を控える。
+2. 拡張機能は `activeTab` の権限で、最上位のフレーム（`frameIds: [0]`）にフォームを調べるスクリプトを入れる。スクリプトは、文書のオリジンがタブの URL のオリジンと一致し、条件に合うフォームが一つだけあることを確かめ、その要素を拡張機能の隔離された実行環境（isolated world）に、操作ごとに控える。フォームの条件は「第一段で作るもの」に加えて、パスワードの欄の `autocomplete` が `new-password` でないこと、フォームに関連付いた送信ボタン（`form.elements` に含まれない画像の送信ボタンを含む）のどれかが外部や GET で送信するもの（`formaction`、`formmethod`）でないことである。欄は、祖先の透明化、`inert`、`fieldset` による無効化、モーダルのダイアログの背後にあるもの、中心がほかの要素に隠れているものや画面の外にあるものを除く。ユーザー名の欄は、`autocomplete="username"` の指定がフォームに一つあればその欄とし、その欄が編集できなければ入力しない。指定がなければ、パスワードの欄より前の候補が一つのときだけ使う。フォームの `action` や `method` は、同名のフォーム部品に隠されないよう、標準の getter で読む。拡張機能は、Chrome が返す文書の ID（`documentId`）と、タブとウインドウの ID を控える。
 3. 拡張機能は `connectNative` でホストを起動し、`prepare` を送る。オリジンは Chrome が返すタブの URL から作る。ページの申告は使わない。
 4. 本体は、承認の画面に宛先のオリジンと候補を出す。候補が一つならその項目名とユーザー名を、複数なら選択肢を出す。既定のボタンは「キャンセル」とする。利用者が承認すると、本体は `approved` を返す。この時点では秘密を返さない。承認の画面は、アプリを前に出さないパネル（`NSPanel` の `nonactivatingPanel`）で出す（「承認の画面の出し方」）。
 5. 承認の画面が閉じたあと、正規の拡張機能は、控えたウインドウが最前面で、控えたタブが選択されていて、控えた文書がそのタブにあることを確かめてから、`take` を送る。`approved` を受けた時点で Chrome がまだ前面に戻っていなければ、承認から `take` までの期限（10秒）のあいだ、ウインドウが前面に戻るのを待つ。期限までに戻らなければ取り消す。承認を待つあいだにタブを切り替えたら、その操作を取り消す。
@@ -195,7 +196,7 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
   "manifest_version": 3,
   "name": "Kagitaba",
   "version": "0.1.0",
-  "minimum_chrome_version": "106",
+  "minimum_chrome_version": "121",
   "key": "<公開鍵を Base64 で1行にしたもの>",
   "permissions": ["activeTab", "scripting", "nativeMessaging"],
   "action": {"default_title": "Kagitaba から入力"},
@@ -204,20 +205,22 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 }
 ```
 
-`host_permissions`、`tabs`、`storage`、常駐のコンテンツスクリプトは使わない。ボタンを押したタブにだけ、`activeTab` と `scripting` でスクリプトを入れる。注入先を文書の ID で指定する機能と、注入の結果に文書の ID が入る機能が Chrome 106 からなので、これを下限とする。ポップアップは作らず、ボタンとショートカットのどちらも `chrome.action.onClicked` で受ける。ショートカットはほかの拡張機能と重なると割り当てられないので、`chrome://extensions/shortcuts` で変えられる。拡張機能には、ほかの拡張機能やページからのメッセージを受ける口を作らない。
+`host_permissions`、`tabs`、`storage`、常駐のコンテンツスクリプトは使わない。ボタンを押したタブにだけ、`activeTab` と `scripting` でスクリプトを入れる。注入先を文書の ID で指定する機能と、注入の結果に文書の ID が入る機能は Chrome 106 から、祖先の透明化まで含めて欄が見えるかを判定する `checkVisibility` の `opacityProperty` は Chrome 121 からなので、121 を下限とする。ポップアップは作らず、ボタンとショートカットのどちらも `chrome.action.onClicked` で受ける。ショートカットはほかの拡張機能と重なると割り当てられないので、`chrome://extensions/shortcuts` で変えられる。拡張機能には、ほかの拡張機能やページからのメッセージを受ける口を作らない。
 
-拡張機能の ID は、自分で作った鍵の公開鍵を `key` に入れて固定する。秘密鍵はリポジトリの外に置く。パッケージ化されていない拡張機能の読み込みでは、秘密鍵は使わない。将来、ウェブストアで限定公開すると、ストアが決めた別の ID になる。本体はホストの登録ファイルを自分で書くので、`allowed_origins` とホストの検査に新しい ID を一つ足せばよい。
+拡張機能の ID は、自分で作った鍵の公開鍵を `key` に入れて固定する（ID は `iaigmcmehiloohcfbcnaldoiimackmbe`）。パッケージ化されていない拡張機能の読み込みでは秘密鍵を使わないので、秘密鍵は残さない。将来、ウェブストアで限定公開すると、ストアが決めた別の ID になる。本体はホストの登録ファイルを自分で書くので、`allowed_origins` とホストの検査に新しい ID を一つ足せばよい。
 
 拡張機能のファイルは、署名した Kagitaba.app の `Contents/Resources/BrowserExtension/` に同梱し、利用者はそこを読み込む。こうすると、本体と拡張機能の版がずれにくい。
 
 ## 本体の設定と登録
 
-本体のメニューに「Chrome 拡張機能と連携する」を設け、既定は切っておく。入れると、本体は次の二つを行う。
+本体の「Kagitaba」のメニューに「Chrome 拡張機能と連携する」を設け、既定は切っておく。入れると、本体は次の二つをこの順に行う。
 
-- `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/org.izawa.kagitaba.json` に、自分のインストール先から作ったホストの絶対パスを書く
 - ソケットで接続を待ち始める
+- `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/org.izawa.kagitaba.json` に、自分のインストール先から作ったホストの絶対パスを書く
 
-切ると、登録ファイルを消し、ソケットを閉じ、受け付けた接続と承認を失効させる（「本体の状態と承認の失効」）。本体を別の場所に移したときは、起動時に登録ファイルのパスを書き直す。
+切ると、登録ファイルを消してから、ソケットを閉じ、受け付けた接続と承認を失効させる（「本体の状態と承認の失効」）。登録ファイルを書くのも消すのも、待ち受けのロック（`browser.lock`）を持っているあいだだけにする。ロックを取れなかった二つ目の Kagitaba は、一つ目の登録に触れない。本体を別の場所に移したときは、起動時に登録ファイルのパスを書き直す。本体を終了しても登録ファイルは残し、ホストが `app_unavailable` を返せるようにする。
+
+同じメニューの「Chrome 拡張機能のフォルダを表示」は、アプリに同梱した拡張機能のフォルダを Finder で開く。利用者は、そのフォルダを Chrome の「パッケージ化されていない拡張機能を読み込む」で選ぶ。
 
 ```json
 {
@@ -233,12 +236,15 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 
 | 置き場所 | 内容 |
 |---|---|
-| `BrowserExtension/` | 拡張機能（`manifest.json`、`worker.js`、フォームを調べて入力するスクリプト） |
+| `BrowserExtension/` | 拡張機能（`manifest.json`、手順を受け持つ `worker.js`、フォームを調べて入力する `form.js`） |
 | `ChromeHost/main.swift` | ネイティブホスト。`Contents/Helpers/kagitaba-chrome-host` に入れる |
-| `Sources/BrowserLink.swift` | 本体のソケットと相手の確認 |
+| `Bundle/ChromeHostParent.plist` | ホストの起動制約（親を Google Chrome の本体に限る） |
+| `Sources/BrowserLink.swift` | 本体のソケットと、ホストの登録ファイルの読み書き |
 | `Sources/BrowserApproval.swift` | 承認の枠と失効。通信の層とは接続の抽象（`BrowserConnection`）だけでつながる |
+| `Sources/ApprovalPanel.swift` | 承認の画面（アプリを前に出さないパネル） |
 | `Sources/LoginOrigin.swift` | オリジンの照合と候補の選び出し |
 | `Sources/Frames.swift` | 長さ付きの JSON の読み書き。本体とホストで共有する |
+| `Sources/BrowserIdentity.swift` | 拡張機能のオリジンとホストの名前、ソケットの相手の署名の確認。本体とホストで共有する |
 
 `build.sh` は、ホストを本体とは別の `swiftc` の呼び出しでビルドする。Go のブリッジをリンクするのは本体だけでよい。`SIGN_IDENTITY` があるときは、ホストを識別子 `org.izawa.Kagitaba.BrowserHost` と起動制約を付けて、`agiledump` と同じく本体より先に署名する。
 

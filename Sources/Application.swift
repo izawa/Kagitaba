@@ -12,17 +12,26 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var seenClipboardChange = 0
     private var idleTimer: Timer?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    /// Chrome 拡張機能との連携を入れているか。既定は切る。
+    static let browserLinkKey = "ChromeExtensionLinkEnabled"
+    private lazy var approval = BrowserApproval(session: session, present: ApprovalPanel.present,
+                                                checkIdle: { [weak self] in _ = self?.lockIfIdle() })
+    private lazy var browserLink = BrowserLink(approval: approval)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
             "NSQuitAlwaysKeepsWindows": false,
             "NSAutomaticSpellingCorrectionEnabled": false,
             "NSAutomaticQuoteSubstitutionEnabled": false,
-            "NSAutomaticDashSubstitutionEnabled": false
+            "NSAutomaticDashSubstitutionEnabled": false,
+            Self.browserLinkKey: false
         ])
         let menu = NSMenu()
         let app = submenu("Kagitaba", in: menu)
         command("Kagitaba について", #selector(showAbout), "", in: app)
+        app.addItem(.separator())
+        command("Chrome 拡張機能と連携する", #selector(toggleBrowserLink), "", in: app)
+        command("Chrome 拡張機能のフォルダを表示", #selector(revealBrowserExtension), "", in: app)
         app.addItem(.separator())
         app.addItem(withTitle: "Kagitaba を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu("ファイル", in: menu)
@@ -70,6 +79,59 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.activate(ignoringOtherApps: true)
         if let pending { session.selectFile(pending); self.pending = nil }
         startAutoLock()
+        if UserDefaults.standard.bool(forKey: Self.browserLinkKey) { setBrowserLink(true) }
+    }
+
+    /// 連携を入れると、待ち受けを始めてからホストの登録ファイルを書く。切ると、登録ファイルを消してから待ち受けをやめ、承認を失効させる。
+    /// 登録ファイルを書くのも消すのも、待ち受けのロックを持っているあいだだけにし、ほかの Kagitaba の登録に触れない。
+    private func setBrowserLink(_ enabled: Bool) {
+        guard enabled else {
+            if browserLink.running {
+                ChromeHostRegistration.remove()
+                UserDefaults.standard.set(false, forKey: Self.browserLinkKey)
+            }
+            browserLink.stop()
+            return
+        }
+        do {
+            try browserLink.start()
+            do {
+                try ChromeHostRegistration.write()
+            } catch {
+                browserLink.stop()
+                throw error
+            }
+            UserDefaults.standard.set(true, forKey: Self.browserLinkKey)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Chrome 拡張機能と連携できません"
+            alert.informativeText = (error as? LocalizedError)?.errorDescription ?? "ホストの登録ファイルを書けませんでした。"
+            alert.runModal()
+        }
+    }
+
+    @objc func toggleBrowserLink() { setBrowserLink(!browserLink.running) }
+
+    /// 手元から読み込む拡張機能のフォルダ（アプリに同梱したもの）の場所と読み込み方を示す。
+    /// Chrome のファイルを選ぶ画面は .app の中に入れないので、パスを貼り付けて選ぶ方法を案内する。
+    @objc func revealBrowserExtension() {
+        let folder = Bundle.main.resourceURL!.appendingPathComponent("BrowserExtension", isDirectory: true)
+        let alert = NSAlert()
+        alert.messageText = "Chrome 拡張機能のフォルダ"
+        alert.informativeText = "Chrome の chrome://extensions で「デベロッパー モード」を入れ、「パッケージ化されていない拡張機能を読み込む」で次のフォルダを選んでください。"
+            + "ファイルを選ぶ画面で ⌘⇧G を押してパスを貼り付けると、アプリの中のフォルダも選べます。\n\n" + folder.path
+        alert.addButton(withTitle: "パスをコピー")
+        alert.addButton(withTitle: "Finder で開く")
+        alert.addButton(withTitle: "閉じる")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(folder.path, forType: .string)
+        case .alertSecondButtonReturn:
+            NSWorkspace.shared.open(folder)
+        default:
+            break
+        }
     }
 
     private func startAutoLock() {
@@ -165,7 +227,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(showAbout) { return true }   // 秘密を表示しないので、いつでも開ける
+        if item.action == #selector(showAbout) || item.action == #selector(revealBrowserExtension) { return true }   // 秘密を表示しないので、いつでも開ける
+        if item.action == #selector(toggleBrowserLink) {
+            item.state = browserLink.running ? .on : .off
+            return true
+        }
         if item.action == #selector(lock), session.canCancelUnlock { return true }   // 照合中・復号中の解錠を取り消す
         if item.action == #selector(toggleTouchIDUnlock) {
             item.state = session.touchIDUnlockEnabled ? .on : .off
@@ -210,7 +276,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func lock() { if session.canClose() { session.lock() } }
     func windowShouldClose(_ sender: NSWindow) -> Bool { session.canClose() }
     func windowWillClose(_ notification: Notification) { session.lock() }
-    func applicationWillTerminate(_ notification: Notification) { session.lock() }
+    func applicationWillTerminate(_ notification: Notification) {
+        // 登録ファイルは残し、本体が動いていないことをホストが app_unavailable で伝えられるようにする。
+        browserLink.stop()
+        session.lock()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         session.canClose() ? .terminateNow : .terminateCancel

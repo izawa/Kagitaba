@@ -1,0 +1,32 @@
+# Chrome 拡張機能の手作業の確認に使う HTTPS のページ（docs/manual-test.md の16節）。送信された内容は表示も記録もしない。
+# 証明書は tools/browser-check/setup.sh が、このスクリプトを置いた build/browser-check/ に作る。
+import http.server, ssl, sys, os
+PAGE = """<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>結合の確認</title>
+<style>body{font:16px -apple-system,sans-serif;margin:40px}input{display:block;margin:8px 0 16px;font-size:16px;width:320px}</style></head>
+<body><h1>結合の確認用のログインフォーム</h1>
+<form method="post" action="/login">
+<label>ユーザー名<input name="username" autocomplete="username"></label>
+<label>パスワード<input name="password" type="password" autocomplete="current-password"></label>
+<button type="submit">ログイン</button>
+</form></body></html>"""
+class Handler(http.server.BaseHTTPRequestHandler):
+    def send(self, body):
+        data = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        self.send(PAGE)
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.send("<!doctype html><meta charset=utf-8><p>送信を受け取りました（内容は表示しません）。</p>")
+    def log_message(self, *args):
+        pass
+here = os.path.dirname(os.path.abspath(__file__))
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(os.path.join(here, "cert.pem"), os.path.join(here, "key.pem"))
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()

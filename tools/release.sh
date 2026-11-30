@@ -40,7 +40,7 @@ SIGN_IDENTITY="$sign_identity" ./build.sh
 
 app="$root/build/Kagitaba.app"
 # 作業場所の絶対パス（ユーザー名を含む）が実行ファイルに残っていれば配らない
-for exe in "$app/Contents/MacOS/Kagitaba" "$app/Contents/Helpers/agiledump"; do
+for exe in "$app/Contents/MacOS/Kagitaba" "$app/Contents/Helpers/agiledump" "$app/Contents/Helpers/kagitaba-chrome-host"; do
     if LC_ALL=C grep -a -q "$HOME" "$exe"; then
         echo "$exe に作業場所のパスが残っています。" >&2
         exit 1

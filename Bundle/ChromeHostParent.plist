@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ネイティブホストの起動制約。親プロセスが Google Chrome の本体でなければ、macOS がホストを強制終了する。 -->
+<plist version="1.0"><dict>
+<key>team-identifier</key><string>EQHXZ8M8AV</string>
+<key>signing-identifier</key><string>com.google.Chrome</string>
+</dict></plist>

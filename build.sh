@@ -26,6 +26,9 @@ swiftflags=(-swift-version 5 -target "$arch-apple-macosx14.0" -O -parse-as-libra
     -import-objc-header "$build/lib/kagitaba.h" "$build/lib/kagitaba.a"
     -framework Security -framework CoreFoundation -framework AppKit -framework SwiftUI -framework LocalAuthentication)
 swiftc "${swiftflags[@]}" Sources/*.swift -o "$app/MacOS/Kagitaba"
+# Chrome 拡張機能のネイティブホスト。Go のブリッジはリンクせず、本体と共有するのは長さ付き JSON と署名の確認だけ。
+swiftc -swift-version 5 -target "$arch-apple-macosx14.0" -O -module-cache-path "$build/cache/swift" -Xlinker -S -framework Security \
+    ChromeHost/main.swift Sources/Frames.swift Sources/BrowserIdentity.swift -o "$app/Helpers/kagitaba-chrome-host"
 cp Bundle/Info.plist "$app/Info.plist"
 # 「Kagitaba について」で個々のビルドを見分けられるよう、ビルド番号にコミット数を、KagitabaCommit にコミットを入れる。
 # コミットしていない変更（未追跡のファイルを含む）があるときは、コミットの後ろに「+」を付ける。
@@ -39,15 +42,22 @@ fi
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" -c "Add :KagitabaCommit string $commit" "$app/Info.plist"
 cp -R Bundle/ja.lproj "$app/Resources/"
 cp LICENSE Bundle/third-party-licenses.txt Bundle/AppIcon.icns Bundle/DocumentIcon.icns "$app/Resources/"
+# 利用者が「パッケージ化されていない拡張機能を読み込む」で選ぶ拡張機能。本体と版がずれないよう同梱する。
+cp -R BrowserExtension "$app/Resources/BrowserExtension"
 # 取り込みコマンドもアプリに同梱し、配布用の dmg から使えるようにする
 cp "$build/agiledump" "$app/Helpers/agiledump"
 if [[ -n ${SIGN_IDENTITY:-} ]]; then
     # 公証に必要な Hardened Runtime と時刻印を付ける。中の実行形式から順に署名する
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$app/Helpers/agiledump"
+    # 正規の識別子のホストには必ず起動制約を付ける。制約がないと、直接起動して要求を流せる。
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --identifier org.izawa.Kagitaba.BrowserHost \
+        --launch-constraint-parent Bundle/ChromeHostParent.plist "$app/Helpers/kagitaba-chrome-host"
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$build/Kagitaba.app"
     codesign --verify --strict --deep --verbose=2 "$build/Kagitaba.app"
 else
     codesign --force --sign - "$app/Helpers/agiledump"
+    # アドホック署名では、本体とホストが互いの署名を認めないので、連携は動かない。
+    codesign --force --sign - --identifier org.izawa.Kagitaba.BrowserHost "$app/Helpers/kagitaba-chrome-host"
     codesign --force --sign - "$build/Kagitaba.app"
 fi
 if [[ ${1:-} == test ]]; then
@@ -57,7 +67,7 @@ if [[ ${1:-} == test ]]; then
     KAGITABA_INTEROP_ARCHIVE="$interop/agiledump.age" go test -count=1 ./...
     # 手作業確認用の架空の保管庫も、手順書どおりに読めることを確かめる。
     go run ./tools/fixture "$interop/manual" >/dev/null
-    swiftc "${swiftflags[@]}" Sources/Archive.swift Sources/Fields.swift Sources/Attachments.swift Sources/Clipboard.swift Sources/PasswordGenerator.swift Sources/ItemTemplate.swift Sources/Biometrics.swift Sources/Enrollment.swift Sources/Session.swift Sources/LoginOrigin.swift Sources/BrowserApproval.swift Tests/*.swift -o "$build/RoundTrip"
+    swiftc "${swiftflags[@]}" Sources/Archive.swift Sources/Fields.swift Sources/Attachments.swift Sources/Clipboard.swift Sources/PasswordGenerator.swift Sources/ItemTemplate.swift Sources/Biometrics.swift Sources/Enrollment.swift Sources/Session.swift Sources/LoginOrigin.swift Sources/BrowserApproval.swift Sources/Frames.swift Sources/BrowserIdentity.swift Sources/BrowserLink.swift Tests/*.swift -o "$build/RoundTrip"
     "$build/RoundTrip" "$interop/agiledump.age" "$interop/kagitaba.age" "$interop/manual/手作業確認用.age"
 fi
 if [[ ${1:-} == fixture ]]; then

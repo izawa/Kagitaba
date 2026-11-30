@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 /// 本体からブラウザへの応答。失敗の符号は docs/browser-extension.md の「メッセージ」の表と同じ。
-struct BrowserReply: Encodable, Equatable {
+struct BrowserReply: Codable, Equatable {
     var v = 1
     let status: String
     var r: String? = nil
