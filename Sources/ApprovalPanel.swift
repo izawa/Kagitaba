@@ -3,24 +3,39 @@ import AppKit
 /// ブラウザへの入力の承認の画面。Chrome から前面を奪わずにキーボードの入力を受けられるよう、
 /// アプリを前に出さないパネルで出す。既定のボタンは「キャンセル」で、Return と Esc はどちらも取り消しになる。
 /// 承認はマウス（キーボードナビゲーションを入れた環境では Tab）で選ぶ（docs/browser-extension.md の「承認の画面の出し方」）。
+/// 一致する項目がないときは、このオリジンを既存の項目のログイン先に加えられる（「一致しなかったオリジンを項目に加える」）。
 @MainActor
-final class ApprovalPanel: NSObject {
+final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
     /// BrowserApproval に渡す ApprovalPresenter。
-    static func present(_ request: ApprovalRequest, _ done: @escaping @MainActor (Int?) -> Void) -> @MainActor () -> Void {
+    static func present(_ request: ApprovalRequest, _ done: @escaping @MainActor (ApprovalAnswer) -> Bool) -> @MainActor () -> Void {
         let panel = ApprovalPanel(request: request, done: done)
         panel.show()
-        return { panel.close() }
+        // 期限切れ、ロック、連携を切ったときに閉じる。利用者が Kagitaba を使っている最中かもしれないので、前面は動かさない。
+        return { panel.close(returningFocus: false) }
     }
 
+    /// 表示中のパネル。オリジンを加えたあとは BrowserApproval が手放すので、閉じるまでここで保持する。
+    private static var shown: [ApprovalPanel] = []
+    private static let width: CGFloat = 380
+    private static let choose = "加える先の項目を選んでください"
+
     private let request: ApprovalRequest
-    private var done: (@MainActor (Int?) -> Void)?
+    private var done: (@MainActor (ApprovalAnswer) -> Bool)?
     private let window: CancelPanel
     private var choice: NSPopUpButton?
+    private var target: NSPopUpButton?
+    private var targetDetail: NSTextField?
+    private var addButton: NSButton?
+    /// 加える先として選べる項目。「既存の項目に加える…」を押したときに読み、加えたら消す。
+    private var addable: [LoginCandidate] = []
+    private var filtered: [LoginCandidate] = []
+    /// 画面を出したときに前面だったアプリ。閉じたときに前面を返す。
+    private var previous: NSRunningApplication?
 
-    private init(request: ApprovalRequest, done: @escaping @MainActor (Int?) -> Void) {
+    private init(request: ApprovalRequest, done: @escaping @MainActor (ApprovalAnswer) -> Bool) {
         self.request = request
         self.done = done
-        window = CancelPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 10),
+        window = CancelPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width + 40, height: 10),
                              styleMask: [.titled, .nonactivatingPanel, .utilityWindow], backing: .buffered, defer: false)
         super.init()
         window.title = "Kagitaba"
@@ -28,53 +43,59 @@ final class ApprovalPanel: NSObject {
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.onCancel = { [weak self] in self?.finish(nil) }
-        window.contentView = content()
+        window.onCancel = { [weak self] in self?.cancelPressed() }
     }
 
-    private func label(_ text: String, bold: Bool = false) -> NSTextField {
+    // MARK: 部品
+
+    private func label(_ text: String, bold: Bool = false, lines: Int = 0) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: text)
         if bold { field.font = .boldSystemFont(ofSize: NSFont.systemFontSize) }
         // 幅を固定し、パネルの幅（左右の余白を含めて420）と折り返しの位置を決める。
-        field.preferredMaxLayoutWidth = 380
-        field.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        field.preferredMaxLayoutWidth = Self.width
+        field.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+        if lines > 0 {
+            // 長い名前でパネルが画面より高くならないよう、行数で打ち切る。
+            field.maximumNumberOfLines = lines
+            field.lineBreakMode = .byTruncatingTail
+        }
         return field
     }
 
-    private func content() -> NSView {
-        var rows: [NSView] = [label("Chrome のページに入力しようとしています。自分で Kagitaba のボタンを押した直後でなければ、キャンセルしてください。"),
-                              label(request.origin.text, bold: true)]
-        let cancel = NSButton(title: "キャンセル", target: self, action: #selector(cancelPressed))
-        cancel.keyEquivalent = "\r"
-        var buttons: [NSView] = []
-        if request.candidates.isEmpty {
-            rows.append(label("このオリジンに一致する項目はありません。項目のウェブサイトを直すときは、オリジンをコピーして項目の編集画面に貼り付けてください。"))
-            buttons = [NSButton(title: "オリジンをコピー", target: self, action: #selector(copyOrigin)), cancel]
-        } else {
-            if request.candidates.count == 1, let only = request.candidates.first {
-                // 長い名前でパネルが画面より高くならないよう、2行で打ち切る。ユーザー名は省かれないよう別の行に出す。
-                for text in ["入力する項目：\(only.title)", "ユーザー名：\(only.username)"] {
-                    let line = label(text)
-                    line.maximumNumberOfLines = 2
-                    line.lineBreakMode = .byTruncatingTail
-                    rows.append(line)
-                }
-            } else {
-                // 表示名が重なっても取り違えないよう、各項目に候補の添字を持たせる（addItems(withTitles:) は同名を一つにまとめる）。
-                let popup = NSPopUpButton()
-                for (index, candidate) in request.candidates.enumerated() {
-                    let item = NSMenuItem(title: "\(candidate.title)（\(candidate.username)）", action: nil, keyEquivalent: "")
-                    item.tag = index
-                    popup.menu?.addItem(item)
-                }
-                // 長い名前でパネルが広がりすぎないよう、幅に上限を設けて途中を省く。
-                (popup.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
-                popup.widthAnchor.constraint(lessThanOrEqualToConstant: 380).isActive = true
-                choice = popup
-                rows += [label("入力する項目を選んでください。"), popup]
-            }
-            buttons = [cancel, NSButton(title: "承認", target: self, action: #selector(approvePressed))]
+    private func button(_ title: String, _ action: Selector, isDefault: Bool = false) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        if isDefault { button.keyEquivalent = "\r" }
+        return button
+    }
+
+    /// 長い名前でパネルが広がりすぎないよう、幅に上限を設けて途中を省くポップアップ。
+    private func popup(_ candidates: [LoginCandidate], selecting row: Int? = nil) -> NSPopUpButton {
+        let popup = NSPopUpButton()
+        (popup.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
+        popup.widthAnchor.constraint(lessThanOrEqualToConstant: Self.width).isActive = true
+        fill(popup, candidates)
+        if let row, let index = candidates.firstIndex(where: { $0.row == row }) { popup.selectItem(withTag: index) }
+        return popup
+    }
+
+    /// ポップアップの項目を作り直す。表示名が重なっても取り違えないよう、tag に添字を持たせる（addItems(withTitles:) は同名を一つにまとめる）。
+    /// placeholder を渡すと、何も選んでいない状態（tag は -1）を先頭に置く。
+    private func fill(_ popup: NSPopUpButton, _ candidates: [LoginCandidate], placeholder: String? = nil) {
+        popup.removeAllItems()
+        if let placeholder {
+            let item = NSMenuItem(title: placeholder, action: nil, keyEquivalent: "")
+            item.tag = -1
+            popup.menu?.addItem(item)
         }
+        for (index, candidate) in candidates.enumerated() {
+            let item = NSMenuItem(title: "\(candidate.title)（\(candidate.username)）", action: nil, keyEquivalent: "")
+            item.tag = index
+            popup.menu?.addItem(item)
+        }
+    }
+
+    /// 縦に並べた中身でパネルを作り直す。
+    private func layout(_ rows: [NSView], buttons: [NSView]) {
         let buttonRow = NSStackView(views: buttons)
         buttonRow.spacing = 12
         let stack = NSStackView(views: rows + [buttonRow])
@@ -83,33 +104,157 @@ final class ApprovalPanel: NSObject {
         stack.spacing = 12
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         stack.setCustomSpacing(20, after: rows.last!)
-        return stack
+        window.contentView = stack
+        window.setContentSize(stack.fittingSize)
+    }
+
+    private var intro: [NSView] {
+        [label("Chrome のページに入力しようとしています。自分で Kagitaba のボタンを押した直後で、下のオリジンが Chrome のアドレスバーと同じでなければ、キャンセルしてください。"),
+         label(request.origin.text, bold: true)]
+    }
+
+    // MARK: 画面の状態
+
+    /// 承認、または一致する項目がないことを示す最初の画面。
+    private func showApproval() {
+        var rows = intro
+        let cancel = button("キャンセル", #selector(cancelPressed), isDefault: true)
+        guard !request.candidates.isEmpty else {
+            rows.append(label("このオリジンに一致する項目はありません。正規のログイン先だと確かめられたときは、既存の項目にこのオリジンを加えられます。"))
+            var buttons: [NSView] = [cancel]
+            buttons.append(button("既存の項目に加える…", #selector(showAdding)))
+            buttons.append(button("オリジンをコピー", #selector(copyOrigin)))
+            return layout(rows, buttons: buttons)
+        }
+        switch request.fields {
+        case .both: break
+        case .username: rows.append(label("ユーザー名だけを入力します（パスワードは次の画面で改めて承認します）。"))
+        case .password: rows.append(label("パスワードだけを入力します。"))
+        }
+        if request.candidates.count == 1, let only = request.candidates.first {
+            // ユーザー名は省かれないよう別の行に出す。
+            rows += [label("入力する項目：\(only.title)", lines: 2), label("ユーザー名：\(only.username)", lines: 2)]
+        } else {
+            let list = popup(request.candidates, selecting: request.preselected)
+            choice = list
+            rows += [label("入力する項目を選んでください。"), list]
+        }
+        layout(rows, buttons: [cancel, button("承認", #selector(approvePressed))])
+    }
+
+    /// このオリジンを加える先の項目を選ぶ画面。
+    @objc private func showAdding() {
+        let search = NSSearchField()
+        search.placeholderString = "項目名、ユーザー名、ウェブサイトで絞り込む"
+        search.delegate = self
+        search.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+        addable = request.loadAddable()
+        filtered = addable
+        let list = NSPopUpButton()
+        (list.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
+        list.widthAnchor.constraint(lessThanOrEqualToConstant: Self.width).isActive = true
+        fill(list, filtered, placeholder: Self.choose)
+        list.target = self
+        list.action = #selector(targetChanged)
+        target = list
+        let detail = label("", lines: 2)
+        targetDetail = detail
+        let rows: [NSView] = [label("次のオリジンを、選んだ項目のログイン先に加えます。オリジンが Chrome のアドレスバーと同じで、そのアカウントの正規のログイン先だと確かめてください。"),
+                              label(request.origin.text, bold: true), search, list, detail]
+        let add = button("加える", #selector(addPressed))
+        addButton = add
+        layout(rows, buttons: [button("キャンセル", #selector(cancelPressed), isDefault: true), add])
+        targetChanged()
+        window.makeFirstResponder(search)
+    }
+
+    /// 加えた結果を示す画面。今回の要求は取り消しになっている。
+    private func showResult(_ added: Bool, _ item: LoginCandidate) {
+        let text = added
+            ? "「\(item.title)」に \(request.origin.text) を加えました。Kagitaba で保管庫を保存してください（⌘S）。入力するには、Chrome でもう一度 Kagitaba のボタンを押してください。"
+            : "加えられませんでした。承認の期限が切れたか、保管庫が変わった可能性があります。"
+        layout([label(text)], buttons: [button("閉じる", #selector(closePressed), isDefault: true)])
+    }
+
+    // MARK: 操作
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard let search = notification.object as? NSSearchField, let target else { return }
+        let query = search.stringValue
+        filtered = query.isEmpty ? addable : addable.filter {
+            [$0.title, $0.username, $0.website].contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+        // 絞り込みで並びが変わるので、選び直してもらう（先頭の項目を黙って選ばない）。
+        fill(target, filtered, placeholder: Self.choose)
+        targetChanged()
+    }
+
+    @objc private func targetChanged() {
+        guard let detail = targetDetail else { return }
+        addButton?.isEnabled = selectedTarget != nil
+        if let item = selectedTarget {
+            detail.stringValue = "現在のウェブサイト：" + (item.website.isEmpty ? "（なし）" : item.website)
+        } else {
+            detail.stringValue = filtered.isEmpty ? "加える先にできる項目がありません。" : "加える先の項目を選んでください。"
+        }
+    }
+
+    private var selectedTarget: LoginCandidate? {
+        guard let tag = target?.selectedItem?.tag, filtered.indices.contains(tag) else { return nil }
+        return filtered[tag]
     }
 
     private func show() {
-        window.setContentSize(window.contentView!.fittingSize)
+        Self.shown.append(self)
+        previous = NSWorkspace.shared.frontmostApplication
+        showApproval()
         window.center()
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// 画面を閉じる。閉じたあとの操作は伝えない。
-    private func close() {
+    /// 画面を閉じる。閉じたあとの操作は伝えない。すでに閉じていれば何もしない。
+    /// returningFocus は、利用者がこの画面のボタンで閉じたとき。検索欄への入力などで Kagitaba が前面になっていれば、
+    /// 出したときに前面だったアプリ（Chrome）に返す。返さないと Chrome のウインドウが最前面に戻らず、拡張機能が入力を取り消す。
+    private func close(returningFocus: Bool) {
+        guard Self.shown.contains(where: { $0 === self }) else { return }
         done = nil
         window.orderOut(nil)
         window.close()
+        Self.shown.removeAll { $0 === self }
+        if returningFocus, let previous, previous != NSRunningApplication.current,
+           NSWorkspace.shared.frontmostApplication == NSRunningApplication.current {
+            NSApp.yieldActivation(to: previous)
+            previous.activate()
+        }
     }
 
-    private func finish(_ row: Int?) {
+    /// 操作を伝えてから閉じる。
+    private func finish(_ answer: ApprovalAnswer) {
         let callback = done
-        close()
-        callback?(row)
+        close(returningFocus: true)
+        _ = callback?(answer)
     }
 
-    @objc private func cancelPressed() { finish(nil) }
+    @objc private func cancelPressed() { done == nil ? close(returningFocus: true) : finish(.cancel) }
+    @objc private func closePressed() { close(returningFocus: true) }
 
     @objc private func approvePressed() {
         let index = choice.map { $0.selectedItem?.tag ?? -1 } ?? 0
-        finish(request.candidates.indices.contains(index) ? request.candidates[index].row : nil)
+        finish(request.candidates.indices.contains(index) ? .approve(row: request.candidates[index].row) : .cancel)
+    }
+
+    @objc private func addPressed() {
+        guard let item = selectedTarget, let callback = done else { return }
+        // 結果を示すまで画面は閉じない。要求は取り消しになる。結果の画面は、ロックや連携を切ったときに BrowserApproval が閉じる。
+        done = nil
+        let added = callback(.addOrigin(row: item.row, uuid: item.uuid))
+        // 結果の画面に要らない一覧と項目の情報は手放す。
+        addable = []
+        filtered = []
+        target = nil
+        targetDetail = nil
+        addButton = nil
+        showResult(added, item)
     }
 
     /// オリジンは秘密ではないので、通常のコピーで書き込む。

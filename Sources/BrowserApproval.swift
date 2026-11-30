@@ -3,7 +3,7 @@ import Combine
 
 /// 本体からブラウザへの応答。失敗の符号は docs/browser-extension.md の「メッセージ」の表と同じ。
 struct BrowserReply: Codable, Equatable {
-    var v = 1
+    var v = 2
     let status: String
     var r: String? = nil
     var username: String? = nil
@@ -17,14 +17,36 @@ protocol BrowserConnection: AnyObject {
     func close()
 }
 
+/// 入力する欄。ユーザー名とパスワードを別の画面で尋ねるフォームでは、片方だけを入力する。
+enum LoginFields: String {
+    case both, username, password
+    var includesUsername: Bool { self != .password }
+    var includesPassword: Bool { self != .username }
+}
+
 /// 承認の画面に出す内容。候補が空なら、一致する項目がないことを示す。
 struct ApprovalRequest {
     let origin: LoginOrigin
     let candidates: [LoginCandidate]
+    var fields = LoginFields.both
+    /// 最初から選んでおく候補の行（前回このオリジンで入力した項目）。
+    var preselected: Int? = nil
+    /// 一致する項目がないとき、このオリジンを加える先として選べる項目を読む。利用者が「既存の項目に加える…」を押したときに呼ぶ
+    /// （要求を受けた時点で全項目を読むと、一致する項目の有無が応答時間に表れるため）。
+    var loadAddable: @MainActor () -> [LoginCandidate] = { [] }
 }
 
-/// 承認の画面を出し、利用者が選んだ行（取り消しなら nil）で done を呼ぶ。戻り値は画面を閉じる関数で、閉じたあとの done は無視する。
-typealias ApprovalPresenter = @MainActor (ApprovalRequest, @escaping @MainActor (Int?) -> Void) -> @MainActor () -> Void
+/// 承認の画面での利用者の操作。
+enum ApprovalAnswer: Equatable {
+    case cancel
+    case approve(row: Int)
+    /// 一致しなかったオリジンを、この行（UUID がそろうもの）の項目のログイン先に加える。今回の要求は取り消しになる。
+    case addOrigin(row: Int, uuid: String)
+}
+
+/// 承認の画面を出し、利用者の操作で done を呼ぶ。done は操作を受け付けたかを返す（オリジンを加えたかを画面に示すため）。
+/// 戻り値は画面を閉じる関数で、閉じたあとの done は無視する。
+typealias ApprovalPresenter = @MainActor (ApprovalRequest, @escaping @MainActor (ApprovalAnswer) -> Bool) -> @MainActor () -> Void
 
 /// ブラウザへの入力の承認。承認の枠は本体全体で一件に限り、prepare を受け付けたときに取り、
 /// take で承認を消したとき、取り消し、失効のどれかで放す。
@@ -37,6 +59,8 @@ final class BrowserApproval {
         let id: UInt64
         let connection: BrowserConnection
         let r: String
+        let origin: LoginOrigin
+        let fields: LoginFields
         let generation: Int
         /// 候補の行と、その項目の UUID。take のときに、同じ行に同じ項目があることを確かめ直す。
         let rows: [Int: String]
@@ -51,9 +75,14 @@ final class BrowserApproval {
         let op: String
         let r: String
         let origin: String?
+        let fields: String?
     }
 
     private var hold: Hold?
+    /// オリジンごとに、前回 take で返した項目の行と UUID。承認の画面で最初から選んでおくためだけに使う。
+    private var remembered: [String: (row: Int, uuid: String)] = [:]
+    /// オリジンを加えたあとも結果を示している画面を閉じる関数。ロックや連携を切ったときに閉じる。
+    private var lingering: (@MainActor () -> Void)?
     private var issued: UInt64 = 0
     private let session: VaultSession
     private let present: ApprovalPresenter
@@ -78,13 +107,15 @@ final class BrowserApproval {
         self.now = now
         self.after = after
         // 保管庫を開く、別名で保存する、項目を変える、画面を隠す、ロックすると世代が変わり、承認を失効させる。
-        watch = session.$vaultGeneration.dropFirst().sink { [weak self] _ in self?.revoke() }
+        // 前回選んだ項目も、世代が変わったら忘れる。
+        watch = session.$vaultGeneration.dropFirst().sink { [weak self] _ in self?.reset() }
     }
 
     /// 接続から届いた一件のメッセージ（長さを除いた JSON）を処理する。
     func receive(_ data: Data, from connection: BrowserConnection) {
         switch Self.parse(data) {
-        case let message? where message.op == "prepare": prepare(message.r, message.origin ?? "", from: connection)
+        case let message? where message.op == "prepare":
+            prepare(message.r, message.origin ?? "", LoginFields(rawValue: message.fields ?? "") ?? .both, from: connection)
         case let message? where message.op == "take": take(message.r, from: connection)
         default: reject(connection)
         }
@@ -97,7 +128,15 @@ final class BrowserApproval {
         current.dismiss?()
     }
 
-    /// 連携を切ったときなど、待っている承認と承認済みの要求を失効させる。
+    /// 連携を切ったときと世代が変わったとき。承認を失効させ、前回選んだ項目も忘れる。
+    func reset() {
+        remembered.removeAll()
+        lingering?()
+        lingering = nil
+        revoke()
+    }
+
+    /// 待っている承認と承認済みの要求を失効させる。
     func revoke() {
         guard let current = hold else { return }
         hold = nil
@@ -105,7 +144,7 @@ final class BrowserApproval {
         finish(current.connection, current.row == nil ? "cancelled" : "stale", current.r)
     }
 
-    private func prepare(_ r: String, _ requested: String, from connection: BrowserConnection) {
+    private func prepare(_ r: String, _ requested: String, _ fields: LoginFields, from connection: BrowserConnection) {
         if let current = hold, current.connection === connection { return reject(connection) }  // 同じ接続での二度目の prepare
         guard let origin = LoginOrigin(request: requested) else { return reject(connection) }
         // 期限は受け付けた時点から数え、候補を探す時間で、一致する項目の有無が応答時間に表れないようにする。
@@ -119,22 +158,38 @@ final class BrowserApproval {
         guard hold == nil, let document = session.document else { return finish(connection, "busy", r) }
         // 一致する項目がなくても枠を取って画面を出し、利用者が閉じるか期限が来るまで応答しない。
         let candidates = document.loginCandidates(for: origin)
+        let last = remembered[origin.text]
+        let preselected = candidates.first { $0.row == last?.row && $0.uuid == last?.uuid }?.row
         issued &+= 1
         let id = issued
-        hold = Hold(id: id, connection: connection, r: r, generation: session.vaultGeneration,
+        hold = Hold(id: id, connection: connection, r: r, origin: origin, fields: fields, generation: session.vaultGeneration,
                     rows: Dictionary(uniqueKeysWithValues: candidates.map { ($0.row, $0.uuid) }), deadline: deadline)
         after(deadline) { [weak self] in self?.expire(id) }
-        let dismiss = present(ApprovalRequest(origin: origin, candidates: candidates)) { [weak self] row in self?.answer(id, row) }
+        var request = ApprovalRequest(origin: origin, candidates: candidates, fields: fields, preselected: preselected)
+        if candidates.isEmpty {
+            request.loadAddable = { [weak self] in
+                guard let self, self.hold?.id == id, self.session.vaultGeneration == self.hold?.generation else { return [] }
+                return self.session.document?.loginItemsForAdding() ?? []
+            }
+        }
+        let dismiss = present(request) { [weak self] answer in self?.answer(id, answer) ?? false }
         if hold?.id == id, hold?.row == nil { hold?.dismiss = dismiss } else if hold?.id != id { dismiss() }
     }
 
-    private func answer(_ id: UInt64, _ row: Int?) {
-        guard var current = hold, current.id == id, current.row == nil else { return }  // 失効したあとの操作
+    private func answer(_ id: UInt64, _ answer: ApprovalAnswer) -> Bool {
+        guard var current = hold, current.id == id, current.row == nil else { return false }  // 失効したあとの操作
         // 期限のタイマーより先に、期限を過ぎた承認の操作が届くことがある。
-        guard now() < current.deadline else { return revoke() }
-        guard let row, current.rows[row] != nil else {
+        guard now() < current.deadline else { revoke(); return false }
+        let row: Int
+        switch answer {
+        case .approve(let chosen) where current.rows[chosen] != nil:
+            row = chosen
+        case .addOrigin(let target, let uuid) where current.rows.isEmpty:
+            return addOrigin(current, target, uuid)
+        default:
             hold = nil
-            return finish(current.connection, "cancelled", current.r)
+            finish(current.connection, "cancelled", current.r)
+            return true
         }
         current.row = row
         current.dismiss = nil
@@ -142,6 +197,24 @@ final class BrowserApproval {
         hold = current
         after(current.deadline) { [weak self] in self?.expire(id) }
         current.connection.send(BrowserReply(status: "approved", r: current.r))
+        return true
+    }
+
+    /// 一致しなかったオリジンを項目のログイン先に加える。今回の要求は、加える前に取り消して接続を閉じる。
+    /// 秘密は、利用者がもう一度呼び出して承認したときに初めて渡す。
+    /// 追加先は、いまの保管庫で加える先として選べる項目（行と UUID がそろうもの）に限る。
+    private func addOrigin(_ current: Hold, _ row: Int, _ uuid: String) -> Bool {
+        hold = nil
+        finish(current.connection, "cancelled", current.r)
+        checkIdle()
+        let added = session.vaultGeneration == current.generation &&
+            session.document?.loginItemsForAdding().contains(where: { $0.row == row && $0.uuid == uuid }) == true &&
+            session.addLoginOrigin(current.origin, row: row, uuid: uuid)
+        // 結果の画面は、ロックや連携を切ったときに閉じる。加えると世代が変わり reset が呼ばれるので、そのあとで控える。
+        // 前の結果の画面が残っていれば閉じる。
+        lingering?()
+        lingering = current.dismiss
+        return added
     }
 
     private func expire(_ id: UInt64) {
@@ -167,7 +240,11 @@ final class BrowserApproval {
               document.entries.first(where: { $0.id == row })?.uuid == current.rows[row], let login = document.loginCredentials(row) else {
             return finish(connection, "stale", r)
         }
-        connection.send(BrowserReply(status: "fill", r: r, username: login.username, password: login.password))
+        // 次の承認の画面で、この項目を最初から選んでおく。
+        remembered[current.origin.text] = (row, current.rows[row] ?? "")
+        // 承認した欄の値だけを返す。ユーザー名だけの画面では、パスワードを本体の外に出さない。
+        connection.send(BrowserReply(status: "fill", r: r, username: current.fields.includesUsername ? login.username : nil,
+                                     password: current.fields.includesPassword ? login.password : nil))
         connection.close()
     }
 
@@ -184,14 +261,15 @@ final class BrowserApproval {
     }
 
     /// 形の正しいメッセージだけを返す。キーの顔ぶれは op ごとに決まっていて、r は操作ごとの乱数（英数字、- と _ で16〜64文字）。
+    /// prepare の fields は both、username、password のどれか。
     private static func parse(_ data: Data) -> Message? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let message = try? JSONDecoder().decode(Message.self, from: data), message.v == 1,
+              let message = try? JSONDecoder().decode(Message.self, from: data), message.v == 2,
               (16...64).contains(message.r.utf8.count),
               message.r.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") })
         else { return nil }
-        switch (message.op, Set(object.keys), message.origin) {
-        case ("prepare", ["v", "op", "r", "origin"], _?), ("take", ["v", "op", "r"], nil): return message
+        switch (message.op, Set(object.keys), message.origin, message.fields.flatMap(LoginFields.init(rawValue:))) {
+        case ("prepare", ["v", "op", "r", "origin", "fields"], _?, _?), ("take", ["v", "op", "r"], nil, nil): return message
         default: return nil
         }
     }

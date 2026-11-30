@@ -38,15 +38,32 @@ struct LoginCandidate: Equatable {
     let uuid: String
     let title: String
     let username: String
+    /// 項目のウェブサイト。オリジンを加える先を選ぶ画面で見せる。
+    var website = ""
 }
 
 extension VaultDocument {
-    /// オリジンに一致し、ブラウザに渡せる項目。棚が「項目」で、編集でき、種類がログインのものに限る。
+    /// オリジンに一致し、ブラウザに渡せる項目。項目のウェブサイトか、項目に加えたログイン先のどれかと完全に一致するものに限る。
     func loginCandidates(for origin: LoginOrigin) -> [LoginCandidate] {
+        loginItems { entry in
+            LoginOrigin(website: entry.website) == origin || entry.loginOrigins.contains { LoginOrigin(request: $0) == origin }
+        }
+    }
+
+    /// 加えられるログイン先の数の上限。
+    static let loginOriginLimit = 64
+
+    /// 一致しなかったオリジンを加える先として選べる項目。ログイン先を変えられない項目（壊れた vault_login_origins）と、上限に達した項目は除く。
+    func loginItemsForAdding() -> [LoginCandidate] {
+        loginItems { !$0.loginOriginsBroken && $0.loginOrigins.count < Self.loginOriginLimit }
+    }
+
+    /// ブラウザに渡せる項目のうち、条件に合うもの。棚が「項目」で、編集でき、種類がログインで、ユーザー名とパスワードが一つずつに決まる。
+    private func loginItems(where matches: (Entry) -> Bool) -> [LoginCandidate] {
         entries.compactMap { entry in
-            guard entry.shelf == .items, entry.editable, entry.category == "webforms.WebForm",
-                  LoginOrigin(website: entry.website) == origin, let login = loginCredentials(entry.id) else { return nil }
-            return LoginCandidate(row: entry.id, uuid: entry.uuid, title: entry.title, username: login.username)
+            guard entry.shelf == .items, entry.editable, entry.category == "webforms.WebForm", matches(entry),
+                  let login = loginCredentials(entry.id) else { return nil }
+            return LoginCandidate(row: entry.id, uuid: entry.uuid, title: entry.title, username: login.username, website: entry.website)
         }
     }
 

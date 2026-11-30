@@ -5,7 +5,7 @@ import Foundation
 import Darwin
 
 func reply(_ status: String) -> Never {
-    try? Frames.write(STDOUT_FILENO, Data(#"{"v":1,"status":"\#(status)"}"#.utf8))
+    try? Frames.write(STDOUT_FILENO, Data(#"{"v":2,"status":"\#(status)"}"#.utf8))
     exit(0)
 }
 

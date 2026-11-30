@@ -64,17 +64,53 @@
     return true;
   }
 
+  const hasToken = (element, token) => typeof element.autocomplete === "string" && element.autocomplete.split(/\s+/).includes(token);
+  /** ユーザー名を入れられる欄か。 */
+  const usableUsername = (element) => element instanceof HTMLInputElement && usernameTypes.has(element.type) && editable(element);
+  /** 位置からユーザー名の欄と推定してよい欄か。用途を明示していない欄（autocomplete が空か、on・off・email・tel だけ）に限る。
+   *  ワンタイムコード、名前、検索など、別の用途を明示した欄には入れない。 */
+  /** 欄のまとまり（section-…）と、shipping などの修飾の指定は、用途の判定では無視する。 */
+  const unspecific = new Set(["on", "off", "email", "tel"]);
+  const modifiers = new Set(["shipping", "billing", "home", "work", "mobile", "fax", "pager", "webauthn"]);
+  const guessableUsername = (element) => usableUsername(element) && element.getAttribute("role") !== "searchbox" &&
+    element.autocomplete.toLowerCase().split(/\s+/).filter((token) => token && !token.startsWith("section-") && !modifiers.has(token))
+      .every((token) => unspecific.has(token));
+  /** autocomplete="username" の指定がある欄（input 以外も含む）。 */
+  const taggedUsernames = (form) => [...formElements.call(form)].filter((element) => hasToken(element, "username"));
+
   /** フォームの中のユーザー名の欄。autocomplete="username" の欄がフォームに一つならそれ。
    *  指定がなければ、パスワードより前の候補が一つのときだけそれを使う。 */
   function usernameField(form, password) {
     // 指定のある欄が編集できなければ（読み取り専用でアカウント名を見せているなど）、別の欄には入れない。
-    const tagged = [...formElements.call(form)].filter((element) =>
-      typeof element.autocomplete === "string" && element.autocomplete.split(/\s+/).includes("username"));
-    const usableTag = (element) => element instanceof HTMLInputElement && usernameTypes.has(element.type) && editable(element);
-    if (tagged.length) return tagged.length === 1 && usableTag(tagged[0]) ? tagged[0] : null;
-    const usable = fields(form).filter((element) => usernameTypes.has(element.type) && editable(element));
-    const before = usable.filter((element) => element.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const tagged = taggedUsernames(form);
+    if (tagged.length) return tagged.length === 1 && usableUsername(tagged[0]) ? tagged[0] : null;
+    const before = fields(form).filter((element) => guessableUsername(element) &&
+      (element.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING));
     return before.length === 1 ? before[0] : null;
+  }
+
+  /** フォームを一つ調べ、入力できる形なら、入力する欄（fields）と要素を返す。
+   *  both：ユーザー名とパスワード。username：パスワードの欄がなく、autocomplete="username" の欄が一つだけ。
+   *  password：既存のパスワードの欄（current-password の指定あり）が一つで、ユーザー名を入れられる欄がない。 */
+  function loginForm(form, origin) {
+    const passwords = fields(form).filter((element) => element.type === "password");
+    let found = null;
+    if (passwords.length === 1) {
+      const password = passwords[0];
+      if (!editable(password) || hasToken(password, "new-password")) return null;
+      const username = usernameField(form, password);
+      if (username) {
+        found = { username, password, fields: "both" };
+      } else if (hasToken(password, "current-password") && !fields(form).some(guessableUsername) && !taggedUsernames(form).some(usableUsername)) {
+        found = { username: null, password, fields: "password" };
+      }
+    } else if (passwords.length === 0) {
+      // 位置による推定はしない。検索窓や購読の欄と区別できないため。
+      const tagged = taggedUsernames(form);
+      if (tagged.length === 1 && usableUsername(tagged[0])) found = { username: tagged[0], password: null, fields: "username" };
+    }
+    if (!found || !submitsSafely(form, origin)) return null;
+    return { form, ...found, usernameType: found.username?.type ?? null };
   }
 
   /** 条件に合うログインフォームを一つだけ探す。 */
@@ -82,17 +118,8 @@
     if (location.origin !== origin) return { reason: "ページのオリジンがタブの URL と一致しません" };
     if (document.visibilityState !== "visible") return { reason: "ページが表示されていません" };
     const forms = new Set([...document.querySelectorAll("input")]
-      .filter((input) => input.type === "password" && ownerForm(input)).map(ownerForm));
-    const found = [];
-    for (const form of forms) {
-      const passwords = fields(form).filter((element) => element.type === "password");
-      if (passwords.length !== 1) continue;
-      const password = passwords[0];
-      if (!editable(password) || password.autocomplete.split(/\s+/).includes("new-password")) continue;
-      const username = usernameField(form, password);
-      if (!username || !submitsSafely(form, origin)) continue;
-      found.push({ form, username, password, usernameType: username.type });
-    }
+      .filter((input) => (input.type === "password" || hasToken(input, "username")) && ownerForm(input)).map(ownerForm));
+    const found = [...forms].map((form) => loginForm(form, origin)).filter((login) => login);
     if (found.length === 1) return { found: found[0] };
     return { reason: found.length ? "ログインフォームが複数あります" : "入力できるログインフォームがありません" };
   }
@@ -104,11 +131,11 @@
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  /** 控えたときと同じフォーム、同じ要素、同じ種類のままか。 */
+  /** 控えたときと同じフォーム、同じ要素、同じ種類、同じ入力する欄のままか。 */
   function unchanged(origin, expected) {
     const now = examine(origin).found;
-    return now && now.form === expected.form && now.username === expected.username &&
-      now.password === expected.password && now.usernameType === expected.usernameType;
+    return now && now.form === expected.form && now.username === expected.username && now.password === expected.password &&
+      now.usernameType === expected.usernameType && now.fields === expected.fields;
   }
 
   globalThis.kagitaba = {
@@ -122,7 +149,7 @@
       const result = examine(origin);
       if (!result.found) return { ok: false, reason: result.reason };
       pending = { token, ...result.found };
-      return { ok: true };
+      return { ok: true, fields: result.found.fields };
     },
 
     fill(origin, token, username, password) {
@@ -132,14 +159,23 @@
       if (!document.hasFocus()) return { ok: false, reason: "ページがフォーカスを持っていません" };
       // 承認を待つあいだに、フォームの差し替え、欄の種類の変更、2つ目のパスワードの欄の追加などがあれば入力しない。
       if (!unchanged(origin, expected)) return { ok: false, reason: "ログインフォームが変わりました" };
-      setValue(expected.username, username);
-      // ユーザー名の欄のイベントでページがフォームや値を変えていれば、パスワードは書かない。
-      if (!document.hasFocus() || !unchanged(origin, expected)) return { ok: false, reason: "ログインフォームが変わりました" };
-      if (expected.username.value !== username) return { ok: false, reason: "ページがユーザー名を受け付けませんでした" };
-      setValue(expected.password, password);
-      // パスワードの欄のイベントでページがフォームや値を変えていれば、入力できなかったものとして扱う。
-      if (!unchanged(origin, expected) || expected.username.value !== username || expected.password.value !== password) {
-        return { ok: false, reason: "ページが入力した値を受け付けませんでした" };
+      // 承認した欄の値だけが届く。控えた欄の値が届かなければ、何も書かない。
+      if ((expected.username && typeof username !== "string") || (expected.password && typeof password !== "string")) {
+        return { ok: false, reason: "Kagitaba から入力する値が届きませんでした" };
+      }
+      if (expected.username) {
+        setValue(expected.username, username);
+        // ユーザー名の欄のイベントでページがフォームや値を変えていれば、パスワードは書かない。
+        if (!document.hasFocus() || !unchanged(origin, expected)) return { ok: false, reason: "ログインフォームが変わりました" };
+        if (expected.username.value !== username) return { ok: false, reason: "ページがユーザー名を受け付けませんでした" };
+      }
+      if (expected.password) {
+        setValue(expected.password, password);
+        // パスワードの欄のイベントでページがフォームや値を変えていれば、入力できなかったものとして扱う。
+        if (!unchanged(origin, expected) || (expected.username && expected.username.value !== username) ||
+            expected.password.value !== password) {
+          return { ok: false, reason: "ページが入力した値を受け付けませんでした" };
+        }
       }
       return { ok: true };
     },

@@ -77,8 +77,9 @@ extension RoundTrip {
     static func checkLoginCandidates() throws {
         let doc = try VaultDocument(browserFixture())
         let candidates = doc.loginCandidates(for: LoginOrigin(request: "https://login.example.com")!)
-        require(candidates == [LoginCandidate(row: 1, uuid: "A", title: "甲", username: "alice"), LoginCandidate(row: 2, uuid: "B", title: "乙", username: "bob"),
-                               LoginCandidate(row: 9, uuid: "I", title: "名称未設定", username: "ivy")], "候補：\(candidates)")
+        require(candidates == [LoginCandidate(row: 1, uuid: "A", title: "甲", username: "alice", website: "https://Login.example.com:443/account"),
+                               LoginCandidate(row: 2, uuid: "B", title: "乙", username: "bob", website: "https://login.example.com/x"),
+                               LoginCandidate(row: 9, uuid: "I", title: "名称未設定", username: "ivy", website: "https://login.example.com")], "候補：\(candidates)")
         require(doc.loginCredentials(1)! == ("alice", "pw-a") && doc.loginCredentials(9)! == ("ivy", "pw-i"), "ユーザー名とパスワード")
         require(doc.loginCandidates(for: LoginOrigin(request: "https://www.example.com")!).map(\.row) == [14], "別のオリジン")
         require(doc.loginCandidates(for: LoginOrigin(request: "https://none.example")!).isEmpty, "一致なし")
@@ -106,12 +107,14 @@ extension RoundTrip {
         var timers: [@MainActor () -> Void] = []
         var shown: [ApprovalRequest] = []
         var answers: [@MainActor (Int?) -> Void] = []
+        var rawAnswers: [@MainActor (ApprovalAnswer) -> Bool] = []
         var dismissed = 0
         var idleChecks = 0
         var lockWhenChecked = false
         let approval = BrowserApproval(session: session, present: { request, done in
             shown.append(request)
-            answers.append(done)
+            rawAnswers.append(done)
+            answers.append { row in _ = done(row.map { .approve(row: $0) } ?? .cancel) }
             return { dismissed += 1 }
         }, checkIdle: {
             idleChecks += 1
@@ -119,8 +122,11 @@ extension RoundTrip {
         }, now: { clock }, after: { _, action in timers.append(action) })
         func send(_ connection: FakeConnection, _ json: String) { approval.receive(Data(json.utf8), from: connection) }
         let r = "0123456789abcdef-_RQ"
-        let prepare = #"{"v":1,"op":"prepare","r":"\#(r)","origin":"https://login.example.com"}"#
-        let take = #"{"v":1,"op":"take","r":"\#(r)"}"#
+        func prepareFor(_ origin: String, _ fields: String = "both") -> String {
+            #"{"v":2,"op":"prepare","r":"\#(r)","origin":"\#(origin)","fields":"\#(fields)"}"#
+        }
+        let prepare = prepareFor("https://login.example.com")
+        let take = #"{"v":2,"op":"take","r":"\#(r)"}"#
         func open(_ target: URL = file) async throws {
             session.selectFile(target)
             session.unlock(password)
@@ -151,7 +157,7 @@ extension RoundTrip {
         var connection = asking()
         require(shown.last?.origin.text == "https://login.example.com" && shown.last?.candidates.map(\.row) == [1, 2, 9], "承認の画面の候補")
         let rival = FakeConnection()
-        send(rival, #"{"v":1,"op":"take","r":"\#(r)"}"#)
+        send(rival, take)
         require(rival.last == "bad_request" && shown.count == 1 && dismissed == 0, "承認を待つ要求に別の接続から take しても、元の要求は残る")
         let other = FakeConnection()
         send(other, prepare)
@@ -199,12 +205,12 @@ extension RoundTrip {
 
         // origin が null の prepare は、承認済みの接続でも take として扱わない。
         connection = approved()
-        send(connection, #"{"v":1,"op":"prepare","r":"\#(r)","origin":null}"#)
+        send(connection, #"{"v":2,"op":"prepare","r":"\#(r)","origin":null,"fields":"both"}"#)
         require(connection.last == "bad_request" && connection.replies.allSatisfy { $0.password == nil }, "origin が null の prepare")
 
         // 一致する項目がなくても画面を出して枠を取り、閉じるまで応答しない。
         let none = FakeConnection()
-        send(none, #"{"v":1,"op":"prepare","r":"\#(r)","origin":"https://none.example"}"#)
+        send(none, prepareFor("https://none.example"))
         require(none.replies.isEmpty && shown.last?.candidates.isEmpty == true, "一致なしでも画面を出す")
         let blocked = FakeConnection()
         send(blocked, prepare)
@@ -338,16 +344,20 @@ extension RoundTrip {
         send(connection, prepare)
         require(connection.last == "bad_request", "同じ接続での二度目の prepare")
         connection = approved()
-        send(connection, #"{"v":1,"op":"take","r":"ffffffffffffffffffff"}"#)
+        send(connection, #"{"v":2,"op":"take","r":"ffffffffffffffffffff"}"#)
         require(connection.last == "bad_request" && connection.replies.allSatisfy { $0.password == nil }, "r の不一致")
         let late = FakeConnection()
         send(late, take)
         require(late.replies == [BrowserReply(status: "bad_request")], "承認の消えたあとの take")
         for bad in ["", "{", "[]", #"{"v":2,"op":"take","r":"\#(r)"}"#, #"{"v":true,"op":"take","r":"\#(r)"}"#,
-                    #"{"v":1,"op":"take","r":"short"}"#, #"{"v":1,"op":"take","r":"0123456789abcdef/"}"#,
-                    #"{"v":1,"op":"take","r":"\#(r)","origin":"https://login.example.com"}"#, #"{"v":1,"op":"prepare","r":"\#(r)"}"#,
-                    #"{"v":1,"op":"fill","r":"\#(r)"}"#, #"{"v":1,"op":"prepare","r":"\#(r)","origin":"https://login.example.com/"}"#,
-                    #"{"v":1,"op":"prepare","r":"\#(r)","origin":"https://login.example.com","extra":1}"#] {
+                    #"{"v":2,"op":"take","r":"short"}"#, #"{"v":2,"op":"take","r":"0123456789abcdef/"}"#,
+                    #"{"v":2,"op":"take","r":"\#(r)","origin":"https://login.example.com"}"#, #"{"v":2,"op":"prepare","r":"\#(r)","fields":"both"}"#,
+                    #"{"v":2,"op":"fill","r":"\#(r)"}"#, prepareFor("https://login.example.com/"),
+                    #"{"v":2,"op":"prepare","r":"\#(r)","origin":"https://login.example.com","fields":"both","extra":1}"#,
+                    #"{"v":1,"op":"prepare","r":"\#(r)","origin":"https://login.example.com","fields":"both"}"#,
+                    #"{"v":1,"op":"prepare","r":"\#(r)","origin":"https://login.example.com"}"#,
+                    prepareFor("https://login.example.com", "all"), #"{"v":2,"op":"prepare","r":"\#(r)","origin":"https://login.example.com"}"#,
+                    #"{"v":2,"op":"take","r":"\#(r)","fields":"both"}"#] {
             let connection = FakeConnection()
             send(connection, bad)
             require(connection.replies == [BrowserReply(status: "bad_request")] && connection.closed, "不正なメッセージ：\(bad)")
@@ -355,6 +365,136 @@ extension RoundTrip {
         connection = approved()
         send(connection, take)
         require(connection.replies.last?.username == "alice", "不正なメッセージのあとも使える")
+
+        // 別の画面で尋ねるフォーム。承認した欄の値だけを返し、画面にも何を入力するかを示す。
+        for (fields, wantsUser, wantsPass) in [("username", true, false), ("password", false, true), ("both", true, true)] {
+            let single = FakeConnection()
+            send(single, prepareFor("https://login.example.com", fields))
+            require(shown.last?.fields == LoginFields(rawValue: fields), "\(fields) を画面に示す")
+            answers.last!(2)
+            send(single, take)
+            let filled = single.replies.last
+            require(filled?.status == "fill" && (filled?.username != nil) == wantsUser && (filled?.password != nil) == wantsPass, "\(fields) の値だけを返す")
+            require(wantsUser ? filled?.username == "bob" : true, "\(fields) のユーザー名")
+        }
+
+        // 前回 take で返した項目を、次の承認の画面で最初から選んでおく。世代が変わったら忘れる。
+        connection = asking()
+        require(shown.last?.preselected == 2, "前回の項目を選んでおく")
+        answers.last!(nil)
+        let other2 = FakeConnection()
+        send(other2, prepareFor("https://www.example.com"))
+        require(shown.last?.preselected == nil, "別のオリジンには引き継がない")
+        answers.last!(nil)
         session.lock()
+        try await open()
+        connection = asking()
+        require(shown.last?.preselected == nil, "ロックしたら忘れる")
+        answers.last!(nil)
+
+        // 一致しなかったオリジンを項目に加える。要求は取り消しになり、秘密は渡らない。次の要求で候補になる。
+        let unknown = FakeConnection()
+        send(unknown, prepareFor("https://none.example"))
+        require(shown.last?.candidates.isEmpty == true && shown.last?.loadAddable().map(\.row) == [1, 2, 3, 9, 10, 14], "加える先として選べる項目（ウェブサイトは問わない）")
+        require(rawAnswers.last!(.addOrigin(row: 4, uuid: "D")) == false && unknown.last == "cancelled" && unknown.closed, "選べない行には加えない")
+        require(session.document!.entries.allSatisfy { $0.loginOrigins.isEmpty } && !session.dirty, "選べない行では保管庫を変えない")
+        let adding = FakeConnection()
+        send(adding, prepareFor("https://none.example"))
+        let beforeAdd = dismissed
+        require(rawAnswers.last!(.addOrigin(row: 14, uuid: "N")), "項目に加える")
+        // 前の失敗の結果の画面は保管庫が変わったときに閉じ（+1）、今回の結果の画面は残す。
+        require(dismissed == beforeAdd + 1, "加えたあとも結果の画面は残す")
+        require(adding.replies == [BrowserReply(status: "cancelled", r: r)] && adding.closed, "加えたら取り消しで閉じる")
+        require(session.dirty && session.document!.entries.first { $0.id == 14 }?.loginOrigins == ["https://none.example"], "項目のログイン先")
+        let retry = FakeConnection()
+        send(retry, prepareFor("https://none.example"))
+        require(shown.last?.candidates.map(\.row) == [14] && shown.last?.loadAddable().isEmpty == true, "加えたオリジンで候補になる")
+        answers.last!(14)
+        send(retry, take)
+        require(retry.replies.last?.username == "nina", "加えたオリジンで入力する")
+        let expired = FakeConnection()
+        send(expired, prepareFor("https://late.example"))
+        clock = clock.advanced(by: BrowserApproval.askLimit)
+        require(rawAnswers.last!(.addOrigin(row: 1, uuid: "A")) == false && expired.last == "cancelled", "期限を過ぎたら加えない")
+        require(rawAnswers.last!(.addOrigin(row: 1, uuid: "A")) == false, "閉じたあとの追加の操作")
+        require(session.document!.entries.first { $0.id == 1 }?.loginOrigins.isEmpty == true, "期限を過ぎたら保管庫を変えない")
+
+        // 加えたあとの結果の画面は、ロックで閉じる。ロックしたあとに古い画面から届いた追加の操作は、保管庫を変えない。
+        let lingeringAdd = FakeConnection()
+        send(lingeringAdd, prepareFor("https://lingering.example"))
+        let staleAdd = rawAnswers.last!
+        require(staleAdd(.addOrigin(row: 1, uuid: "A")), "結果の画面を残す追加")
+        let beforeLock = dismissed
+        session.save(asCopy: false)
+        while session.busy { try await Task.sleep(for: .milliseconds(10)) }
+        session.lock()
+        require(dismissed == beforeLock + 1, "ロックで結果の画面を閉じる")
+        require(staleAdd(.addOrigin(row: 2, uuid: "B")) == false, "ロックしたあとの古い追加の操作")
+        try await open()
+        require(session.document!.entries.first { $0.id == 14 }?.loginOrigins == ["https://none.example"] &&
+                session.document!.entries.first { $0.id == 1 }?.loginOrigins == ["https://lingering.example"] &&
+                session.document!.entries.first { $0.id == 2 }?.loginOrigins.isEmpty == true, "暗号化して保存し、開き直しても残る")
+
+        // 承認の枠を使う前にロックしたら、その画面から届いた追加の操作は保管庫を変えない。
+        let unused = FakeConnection()
+        send(unused, prepareFor("https://unused.example"))
+        let unusedAdd = rawAnswers.last!
+        session.lock()
+        require(unused.last == "cancelled", "ロックで失効する")
+        try await open()
+        require(unusedAdd(.addOrigin(row: 2, uuid: "B")) == false &&
+                session.document!.entries.first { $0.id == 2 }?.loginOrigins.isEmpty == true && !session.dirty, "失効したあとの初めての追加の操作")
+
+        // 連携を切り直すと、前回選んだ項目を忘れる。
+        connection = approved(9)
+        send(connection, take)
+        connection = asking()
+        require(shown.last?.preselected == 9, "前回の項目")
+        answers.last!(nil)
+        approval.reset()
+        connection = asking()
+        require(shown.last?.preselected == nil, "連携を切り直したら忘れる")
+        answers.last!(nil)
+
+        // 加えたログイン先は保存して読み直しても残り、編集画面で消せる。
+        let saved = try VaultDocument(session.document!.serialized())
+        require(saved.entries.first { $0.id == 14 }?.loginOrigins == ["https://none.example"], "加えたログイン先を保存する")
+        let draft = Draft(row: 14, title: "N", website: "https://www.example.com", details: try saved.details(14), rawMode: false,
+                          loginOrigins: ["https://none.example"])
+        require(draft.changes.loginOrigins == nil, "変えなければ書かない")
+        draft.removeLoginOrigin("https://none.example")
+        var edited = saved
+        try edited.change(14, draft.changes)
+        let rewritten = try edited.serialized()
+        let reread = try VaultDocument(rewritten)
+        require(reread.entries.first { $0.id == 14 }?.loginOrigins.isEmpty == true &&
+                !String(decoding: rewritten, as: UTF8.self).components(separatedBy: "\n")[14].contains("vault_login_origins"), "消したらキーも消す")
+        session.lock()
+    }
+
+    /// 項目のログイン先（vault_login_origins）の読み書き。壊れた値は黙って上書きしない。
+    static func checkLoginOrigins() throws {
+        func document(_ extra: String) throws -> VaultDocument {
+            let row = #"{"kind":"item","status":"recovered","id":"X","vault_url":"https://www.example.com","vault_category":"webforms.WebForm",\#(extra)"details":{"fields":[{"designation":"username","value":"u"},{"designation":"password","value":"p"}]}}"#
+            return try VaultDocument(Data(([#"{"kind":"header","schema":2}"#, row, #"{"kind":"summary"}"#]).joined(separator: "\n").utf8 + [10]))
+        }
+        let login = LoginOrigin(request: "https://login.example.com")!
+        let tagged = try document(#""vault_login_origins":["https://login.example.com"],"#)
+        require(tagged.loginCandidates(for: login).map(\.row) == [1], "加えたログイン先で照合する")
+        require(tagged.loginCandidates(for: LoginOrigin(request: "https://www.example.com")!).map(\.row) == [1], "ウェブサイトでも照合する")
+        require(tagged.loginCandidates(for: LoginOrigin(request: "https://example.com")!).isEmpty, "完全一致だけ")
+        let many = (0..<VaultDocument.loginOriginLimit).map { #""https://h\#($0).example""# }.joined(separator: ",")
+        var full = try document(#""vault_login_origins":[\#(many)],"#)
+        require(full.loginItemsForAdding().isEmpty && full.loginCandidates(for: LoginOrigin(request: "https://h3.example")!).map(\.row) == [1],
+                "上限に達した項目は追加先に出さないが、照合には使う")
+        try full.change(1, .init(loginOrigins: Array(full.entries[0].loginOrigins.dropFirst())))
+        require(full.entries[0].loginOrigins.count == VaultDocument.loginOriginLimit - 1, "上限に達した一覧から減らせる")
+        var broken = try document(#""vault_login_origins":"https://login.example.com","#)
+        require(broken.entries[0].loginOriginsBroken && broken.loginCandidates(for: login).isEmpty && broken.loginItemsForAdding().isEmpty, "壊れた値")
+        let before = try broken.serialized()
+        do { try broken.change(1, .init(loginOrigins: ["https://login.example.com"])); fatalError("壊れた値を上書きした") } catch {}
+        require(try broken.serialized() == before, "壊れた値の行を変えない")
+        try broken.change(1, .init(title: "題"))
+        require(String(decoding: try broken.serialized(), as: UTF8.self).contains(#""vault_login_origins":"https://login.example.com""#), "ほかの編集で壊れた値を残す")
     }
 }

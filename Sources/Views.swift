@@ -341,6 +341,22 @@ private struct EditorView: View {
             Text(draft.template.map { "\($0.name)を追加" } ?? "項目を編集").font(.title2.bold())
             TextField("タイトル", text: $draft.title).textFieldStyle(.roundedBorder)
             TextField("ウェブサイト（任意）", text: $draft.website).textFieldStyle(.roundedBorder)
+            if !draft.loginOrigins.isEmpty {
+                // Chrome 拡張機能の承認の画面で加えたログイン先。ウェブサイトに加えて照合する。
+                Text("加えたログイン先（Chrome 拡張機能）").font(.caption).foregroundStyle(.secondary)
+                // 件数が多くても編集画面からはみ出さないよう、高さを決めてスクロールする。
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(draft.loginOrigins, id: \.self) { origin in
+                            HStack {
+                                Text(verbatim: origin).textSelection(.enabled)
+                                Button { draft.removeLoginOrigin(origin) } label: { Image(systemName: "minus.circle") }
+                                    .buttonStyle(.borderless).help("このログイン先を削除").accessibilityLabel("ログイン先 \(origin) を削除")
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 72)
+            }
             if draft.rawMode {
                 Text("詳細 JSON").font(.headline)
                 TextEditor(text: $draft.raw).font(.system(.body, design: .monospaced)).border(.quaternary)

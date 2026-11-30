@@ -70,6 +70,12 @@ function conversation(port) {
   };
 }
 
+/** 応答が版 2 で、キーの顔ぶれが期待どおりか。 */
+function shaped(message, keys) {
+  const actual = Object.keys(message ?? {}).sort();
+  return message?.v === 2 && actual.length === keys.length && [...keys].sort().every((key, i) => key === actual[i]);
+}
+
 /** タブで一つのスクリプトを実行し、その結果を返す。 */
 async function inject(target, func, args = []) {
   const [result] = await chrome.scripting.executeScript({ target, func, args });
@@ -128,19 +134,27 @@ async function fillOnce(tab) {
 
     port = chrome.runtime.connectNative(host);
     talk = conversation(port);
-    port.postMessage({ v: 1, op: "prepare", r, origin });
+    // 入力する欄は、フォームの形から決める（ユーザー名とパスワードを別の画面で尋ねるフォームでは片方だけ）。
+    const fields = probe.result.fields;
+    port.postMessage({ v: 2, op: "prepare", r, origin, fields });
     const first = await talk.next(approvalLimitMs);
-    if (first.status !== "approved" || first.r !== r) return messages[first.status] ?? "Kagitaba の応答を解釈できません";
+    if (first.status !== "approved" || first.r !== r || !shaped(first, ["v", "status", "r"])) {
+      return messages[first.status] ?? "Kagitaba の応答を解釈できません";
+    }
     await waitForForeground(tab.id, tab.windowId, documentId, r);
     if (talk.early) return "Kagitaba から順序に合わない応答が届きました";
-    port.postMessage({ v: 1, op: "take", r });
+    port.postMessage({ v: 2, op: "take", r });
     const second = await talk.next(takeLimitMs);
-    if (second.status !== "fill" || second.r !== r || typeof second.username !== "string" || typeof second.password !== "string") {
+    const needsUsername = fields !== "password";
+    const needsPassword = fields !== "username";
+    const fillKeys = ["v", "status", "r", ...(needsUsername ? ["username"] : []), ...(needsPassword ? ["password"] : [])];
+    if (second.status !== "fill" || second.r !== r || !shaped(second, fillKeys) ||
+        (needsUsername && typeof second.username !== "string") || (needsPassword && typeof second.password !== "string")) {
       return messages[second.status] ?? "Kagitaba の応答を解釈できません";
     }
     const filled = await inject({ tabId: tab.id, documentIds: [documentId] },
       (o, t, u, p) => globalThis.kagitaba?.fill(o, t, u, p) ?? { ok: false, reason: "ページが替わりました" },
-      [origin, r, second.username, second.password]);
+      [origin, r, second.username ?? null, second.password ?? null]);
     return filled?.result?.ok ? null : filled?.result?.reason ?? "入力できませんでした";
   } finally {
     chrome.tabs.onActivated.removeListener(onActivated);

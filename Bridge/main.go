@@ -342,11 +342,13 @@ func item(data, request []byte) ([]byte, error) {
 		} `json:"fields"`
 		Website *string `json:"website"`
 		Title   *string `json:"title"`
-		Details *string       `json:"details"`
-		Deleted *bool         `json:"deleted"`
-		Rename  []fieldRename `json:"rename"`
-		Remove  [][]string    `json:"remove"`
-		Add     []fieldAdd    `json:"add"`
+		// Chrome 拡張機能で照合する、項目に加えたログイン先。正規の形かは Swift 側で確かめる。
+		LoginOrigins *[]string     `json:"login_origins"`
+		Details      *string       `json:"details"`
+		Deleted      *bool         `json:"deleted"`
+		Rename       []fieldRename `json:"rename"`
+		Remove       [][]string    `json:"remove"`
+		Add          []fieldAdd    `json:"add"`
 	}
 	if err := json.Unmarshal(request, &edit); err != nil {
 		return nil, invalid
@@ -359,6 +361,19 @@ func item(data, request []byte) ([]byte, error) {
 	}
 	if edit.Deleted != nil {
 		row["deleted"], _ = json.Marshal(*edit.Deleted)
+	}
+	if edit.LoginOrigins != nil {
+		// 件数の上限は加える側（Swift）で守る。ここで拒むと、多すぎる一覧から減らす編集もできなくなる。
+		for _, origin := range *edit.LoginOrigins {
+			if origin == "" || len(origin) > 512 {
+				return nil, invalid
+			}
+		}
+		if len(*edit.LoginOrigins) == 0 {
+			delete(row, "vault_login_origins")
+		} else {
+			row["vault_login_origins"], _ = json.Marshal(*edit.LoginOrigins)
+		}
 	}
 	structural := len(edit.Rename)+len(edit.Remove)+len(edit.Add) > 0
 	if edit.Details != nil && structural {

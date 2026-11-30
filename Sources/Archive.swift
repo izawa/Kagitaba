@@ -61,6 +61,10 @@ struct Entry: Identifiable {
     var indexDeleted: Bool? = nil
     var itemDeleted: Bool? = nil
     var usernames: [String] = []    // 検索に使う。パスワードやノートは検索対象にしない。
+    /// Chrome 拡張機能で照合する、項目に加えたログイン先（vault_login_origins）。
+    var loginOrigins: [String] = []
+    /// vault_login_origins が文字列の配列でない。壊れた値を黙って上書きしないよう、ログイン先を変えられない。
+    var loginOriginsBroken = false
 
     enum Shelf: Hashable { case items, trash, undetermined }
     var shelf: Shelf { undetermined ? .undetermined : (deleted ? .trash : .items) }
@@ -89,6 +93,22 @@ struct VaultDocument {
         }
         enum CodingKeys: String, CodingKey { case vault_category }
     }
+    // vault_login_origins は照合にだけ使う。文字列の配列でなければ壊れているとして扱い、保管庫の読み込みは止めない。
+    private struct LoginOriginsField: Decodable {
+        let origins: [String]
+        let broken: Bool
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            if !values.contains(.vault_login_origins) {
+                origins = []; broken = false
+            } else if let list = try? values.decode([String].self, forKey: .vault_login_origins) {
+                origins = list; broken = false
+            } else {
+                origins = []; broken = true
+            }
+        }
+        enum CodingKeys: String, CodingKey { case vault_login_origins }
+    }
     // 読み取り専用かどうかを決める typeName を、表示用のフィールドの型に左右されずに取り出す。
     private struct Source: Decodable {
         let title, typeName, location: String?
@@ -115,6 +135,12 @@ struct VaultDocument {
         /// 削除する、Kagitaba で追加した欄のオブジェクトのパス。
         var remove: [[String]]? = nil
         var add: [FieldAdd]? = nil
+        /// 項目のログイン先の一覧（置き換え）。空なら vault_login_origins を消す。
+        var loginOrigins: [String]? = nil
+        enum CodingKeys: String, CodingKey {
+            case fields, title, website, details, deleted, rename, remove, add
+            case loginOrigins = "login_origins"
+        }
     }
 
     private var lines: [Data]
@@ -152,10 +178,12 @@ struct VaultDocument {
                 let issues = meta.issues ?? []
                 // AgileDump は削除フラグが矛盾する項目や解釈できない項目で deleted を出力しない。
                 let undetermined = meta.deleted == nil && issues.contains { ["deletion_conflict", "item_deletion_unknown"].contains($0) }
+                let origins = try? decoder.decode(LoginOriginsField.self, from: line)
                 entries.append(Entry(id: i, uuid: meta.id ?? "", title: meta.vault_title ?? source?.title ?? "名称未設定",
                                      website: meta.vault_url ?? source?.location ?? "", category: category, deleted: meta.deleted ?? false,
                                      undetermined: undetermined, editable: editable, status: meta.status ?? "", issues: issues,
-                                     indexDeleted: meta.index_deleted, itemDeleted: meta.item_deleted, usernames: Self.usernames(in: line)))
+                                     indexDeleted: meta.index_deleted, itemDeleted: meta.item_deleted, usernames: Self.usernames(in: line),
+                                     loginOrigins: origins?.origins ?? [], loginOriginsBroken: origins?.broken ?? true))
             }
         }
         linkedAttachments = attachmentIndex.linked(to: entries)
@@ -178,7 +206,9 @@ struct VaultDocument {
 
     mutating func change(_ id: Int, _ change: Change) throws {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { throw VaultError.format }
+        if change.loginOrigins != nil, entries[index].loginOriginsBroken { throw VaultError.invalidDetails }
         lines[id] = try VaultCodec.transform(3, lines[id], JSONEncoder().encode(change))
+        if let origins = change.loginOrigins { entries[index].loginOrigins = origins }
         if let title = change.title { entries[index].title = title }
         if let website = change.website { entries[index].website = website }
         if let deleted = change.deleted { entries[index].deleted = deleted; entries[index].undetermined = false }

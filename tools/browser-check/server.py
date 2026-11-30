@@ -9,6 +9,24 @@ PAGE = """<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>結�
 <label>パスワード<input name="password" type="password" autocomplete="current-password"></label>
 <button type="submit">ログイン</button>
 </form></body></html>"""
+def page(title, body):
+    return f"""<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>{title}</title>
+<style>body{{font:16px -apple-system,sans-serif;margin:40px}}input{{display:block;margin:8px 0 16px;font-size:16px;width:320px}}</style></head>
+<body><h1>{title}</h1>{body}</body></html>"""
+
+# 別の画面で尋ねるフォームと、入力してはいけないフォームの例（docs/manual-test.md の16節）。
+PAGES = {
+    "/step1": page("ユーザー名だけの画面", """<form method="post" action="/step2">
+<label>ユーザー名<input name="username" autocomplete="username"></label><button type="submit">次へ</button></form>"""),
+    "/step2": page("パスワードだけの画面", """<form method="post" action="/login">
+<label>パスワード<input name="password" type="password" autocomplete="current-password"></label><button type="submit">ログイン</button></form>"""),
+    "/otp": page("ワンタイムコードとパスワードの画面", """<form method="post" action="/login">
+<label>確認コード<input name="code" autocomplete="one-time-code"></label>
+<label>パスワード<input name="password" type="password" autocomplete="current-password"></label><button type="submit">ログイン</button></form>"""),
+    "/search": page("検索窓だけの画面", """<form method="post" action="/search">
+<label>検索<input name="q"></label><button type="submit">検索</button></form>"""),
+}
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def send(self, body):
         data = body.encode()
@@ -18,9 +36,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
     def do_GET(self):
-        self.send(PAGE)
+        self.send(PAGES.get(self.path, PAGE))
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        # ユーザー名だけの画面の「次へ」は、パスワードだけの画面を返す。
+        if self.path == "/step2":
+            return self.send(PAGES["/step2"])
         self.send("<!doctype html><meta charset=utf-8><p>送信を受け取りました（内容は表示しません）。</p>")
     def log_message(self, *args):
         pass

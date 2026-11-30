@@ -17,8 +17,11 @@ final class Draft: ObservableObject, Identifiable {
     @Published var error = ""
     /// 削除する、保存済みの追加した欄のオブジェクトのパス。編集を始めた時点の添字で持つ。
     @Published private(set) var removed: [[String]] = []
+    /// Chrome 拡張機能の承認の画面で加えたログイン先。編集画面では削除だけができる。
+    @Published private(set) var loginOrigins: [String]
+    private let originalLoginOrigins: [String]
 
-    init(row: Int?, template: ItemTemplate? = nil, title: String, website: String, details: String, rawMode: Bool) {
+    init(row: Int?, template: ItemTemplate? = nil, title: String, website: String, details: String, rawMode: Bool, loginOrigins: [String] = []) {
         self.row = row
         self.template = template
         self.rawMode = rawMode
@@ -26,7 +29,16 @@ final class Draft: ObservableObject, Identifiable {
         self.website = website
         raw = details
         fields = VaultField.read(details)
+        self.loginOrigins = loginOrigins
+        originalLoginOrigins = loginOrigins
     }
+
+    func removeLoginOrigin(_ origin: String) {
+        loginOrigins.removeAll { $0 == origin }
+    }
+
+    /// ログイン先を変えたときだけ書く（壊れた vault_login_origins の項目では一覧が空で、変えられない）。
+    private var changedLoginOrigins: [String]? { loginOrigins == originalLoginOrigins ? nil : loginOrigins }
 
     func addField(concealed: Bool) {
         fields.append(.new(concealed: concealed))
@@ -46,7 +58,7 @@ final class Draft: ObservableObject, Identifiable {
 
     /// 下書きを、保管庫に適用する変更にする。パスはすべて編集を始めた時点の details を指す。
     var changes: VaultDocument.Change {
-        if rawMode { return .init(title: title, website: website, details: raw) }
+        if rawMode { return .init(title: title, website: website, details: raw, loginOrigins: changedLoginOrigins) }
         let existing = fields.filter { !$0.isNew }
         let added = fields.compactMap { field in field.newKey.map { (field, $0) } }.map { field, key in
             VaultDocument.FieldAdd(key: key, label: field.label.trimmingCharacters(in: .whitespacesAndNewlines), concealed: field.concealed, value: field.value)
@@ -55,7 +67,8 @@ final class Draft: ObservableObject, Identifiable {
             VaultDocument.FieldRename(path: $0.objectPath, label: $0.label.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return .init(fields: existing.filter(\.changed).map { .init(path: $0.path, value: $0.value) }, title: title, website: website,
-                     rename: renamed.isEmpty ? nil : renamed, remove: removed.isEmpty ? nil : removed, add: added.isEmpty ? nil : added)
+                     rename: renamed.isEmpty ? nil : renamed, remove: removed.isEmpty ? nil : removed, add: added.isEmpty ? nil : added,
+                     loginOrigins: changedLoginOrigins)
     }
 }
 
@@ -371,7 +384,8 @@ final class VaultSession: ObservableObject {
                 let details = String(decoding: try JSONSerialization.data(withJSONObject: template.details), as: UTF8.self)
                 draft = Draft(row: nil, template: template, title: "", website: "", details: details, rawMode: false)
             } else if let entry = current, entry.editable {
-                draft = Draft(row: entry.id, title: entry.title, website: entry.website, details: try doc.details(entry.id), rawMode: raw)
+                draft = Draft(row: entry.id, title: entry.title, website: entry.website, details: try doc.details(entry.id), rawMode: raw,
+                              loginOrigins: entry.loginOrigins)
             }
         } catch { fail(error) }
     }
@@ -385,6 +399,23 @@ final class VaultSession: ObservableObject {
         if draft.row == nil { shelf = .items; attachmentsOnly = false; search = "" }
         selection = id
         self.draft = nil
+    }
+
+    /// Chrome 拡張機能の承認の画面から、一致しなかったオリジンを項目のログイン先に加える。次の保存で確定する。
+    /// 本体が秘密を渡せる状態で、行と UUID がそろうときだけ加え、加えたかどうかを返す。
+    func addLoginOrigin(_ origin: LoginOrigin, row: Int, uuid: String) -> Bool {
+        guard readiness == .ready, var doc = document,
+              let entry = doc.entries.first(where: { $0.id == row }), entry.uuid == uuid, !entry.loginOriginsBroken else { return false }
+        guard !entry.loginOrigins.contains(origin.text) else { return true }
+        guard entry.loginOrigins.count < VaultDocument.loginOriginLimit else { return false }
+        do {
+            try doc.change(row, .init(loginOrigins: entry.loginOrigins + [origin.text]))
+        } catch {
+            return false
+        }
+        document = doc
+        dirty = true
+        return true
     }
 
     func setDeleted(_ deleted: Bool) {

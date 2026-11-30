@@ -74,7 +74,7 @@ extension RoundTrip {
         var answer: (@MainActor (Int?) -> Void)?
         let approval = BrowserApproval(session: session, present: { _, done in
             shown += 1
-            answer = done
+            answer = { row in _ = done(row.map { .approve(row: $0) } ?? .cancel) }
             return { dismissed += 1 }
         }, checkIdle: {})
         // ソケットのパスは104バイトまでなので、短い一時ディレクトリを使う。
@@ -125,7 +125,7 @@ extension RoundTrip {
         require(failure(second) == .busy && lstat(first.socketPath, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK, "二つ目の本体")
 
         // 保管庫を開いていなければ locked が返る。
-        let prepare = Data(#"{"v":1,"op":"prepare","r":"0123456789abcdef-_RQ","origin":"https://login.example.com"}"#.utf8)
+        let prepare = Data(#"{"v":2,"op":"prepare","r":"0123456789abcdef-_RQ","origin":"https://login.example.com","fields":"both"}"#.utf8)
         var client = connectTo(first.socketPath)
         try Frames.write(client, prepare)
         require(await readReply(client)?.status == "locked", "ソケット越しの locked")
