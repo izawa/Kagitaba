@@ -61,8 +61,12 @@ final class Draft: ObservableObject, Identifiable {
 
 @MainActor
 final class VaultSession: ObservableObject {
-    @Published private(set) var document: VaultDocument?
-    @Published private(set) var url: URL?
+    /// 保管庫を開く、項目を変える、ロックするたびに世代を増やす。新しい文書が見える前に、古い世代の承認を失効させる。
+    @Published private(set) var document: VaultDocument? { willSet { vaultGeneration &+= 1 } }
+    /// 別名で保存すると、別の保管庫になる。同じ場所への保存では世代を変えない。
+    @Published private(set) var url: URL? { willSet { if newValue != url { vaultGeneration &+= 1 } } }
+    /// 保管庫の世代。ブラウザへの入力の承認を、承認したときの保管庫と行番号に結び付けるために使う。
+    @Published private(set) var vaultGeneration = 0
     @Published private(set) var busy = false
     /// 実行中の処理の説明。進捗表示に使う。
     @Published private(set) var busyMessage = ""
@@ -77,7 +81,7 @@ final class VaultSession: ObservableObject {
     @Published private(set) var creatingVault = false
     @Published var message: String?
     /// 未保存の編集を残したまま、画面だけを隠している状態。
-    @Published private(set) var screenLocked = false
+    @Published private(set) var screenLocked = false { willSet { if newValue { vaultGeneration &+= 1 } } }
     /// ロックや自動ロックの要求ごとに増える。画面はこれを見て解除欄の入力を消す。
     @Published private(set) var lockRequests = 0
     /// 指紋の照合を待っているあいだ true。二重に照合を始めないために使う。
@@ -117,6 +121,18 @@ final class VaultSession: ObservableObject {
     }
 
     var current: Entry? { document?.entries.first { $0.id == selection } }
+
+    enum Readiness { case ready, busy, locked }
+
+    /// ブラウザに秘密を渡せる状態か。画面を隠していれば（下書きや処理が残っていても）locked、
+    /// 処理の途中かシートやパネルを開いていれば busy、保管庫を開いていなければ locked。
+    var readiness: Readiness {
+        if screenLocked { return .locked }
+        if busy || verifyingBiometrics || draft != nil || preview != nil || changingPassphrase || creatingVault || NSApp?.modalWindow != nil {
+            return .busy
+        }
+        return document == nil ? .locked : .ready
+    }
 
     /// 編集シートに表示する Draft。画面を隠しているあいだはシートを閉じるが、Draft は残す。
     var presentedDraft: Draft? { screenLocked ? nil : draft }
