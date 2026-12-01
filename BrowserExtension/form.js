@@ -115,7 +115,11 @@
 
   /** 条件に合うログインフォームを一つだけ探す。 */
   function examine(origin) {
-    if (location.origin !== origin) return { reason: "ページのオリジンがタブの URL と一致しません" };
+    // タブの URL を読んでから文書が替わっていれば（blob:https: など）入力しない。
+    if (location.protocol !== "https:" || location.origin !== origin) return { reason: "ページのオリジンがタブの URL と一致しません" };
+    // URL のオリジンが同じでも、CSP の sandbox などで文書が別の（不透明な）オリジンで動いていれば入力しない。
+    // window.origin は文書のオリジンを返す。この実行環境で読むので、ページのスクリプトには偽れない。
+    if (window.origin !== origin) return { reason: "このページは、URL とは別のオリジンで動いています" };
     if (document.visibilityState !== "visible") return { reason: "ページが表示されていません" };
     const forms = new Set([...document.querySelectorAll("input")]
       .filter((input) => (input.type === "password" || hasToken(input, "username")) && ownerForm(input)).map(ownerForm));

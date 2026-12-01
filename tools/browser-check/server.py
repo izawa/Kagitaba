@@ -25,18 +25,26 @@ PAGES = {
 <label>パスワード<input name="password" type="password" autocomplete="current-password"></label><button type="submit">ログイン</button></form>"""),
     "/search": page("検索窓だけの画面", """<form method="post" action="/search">
 <label>検索<input name="q"></label><button type="submit">検索</button></form>"""),
+    "/sandbox": page("CSP の sandbox で隔離した画面", """<form method="post" action="https://localhost:8443/login">
+<label>ユーザー名<input name="username" autocomplete="username"></label>
+<label>パスワード<input name="password" type="password" autocomplete="current-password"></label><button type="submit">ログイン</button></form>
+<p id="origin"></p><script>document.getElementById("origin").textContent = "この文書のオリジン：" + window.origin;</script>"""),
 }
+# 文書を不透明なオリジンで動かすページ。URL のオリジンは同じでも、拡張機能は入力しない。
+SANDBOXED = {"/sandbox"}
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    def send(self, body):
+    def send(self, body, sandbox=False):
         data = body.encode()
         self.send_response(200)
+        if sandbox:
+            self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-forms")
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
     def do_GET(self):
-        self.send(PAGES.get(self.path, PAGE))
+        self.send(PAGES.get(self.path, PAGE), sandbox=self.path in SANDBOXED)
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         # ユーザー名だけの画面の「次へ」は、パスワードだけの画面を返す。
