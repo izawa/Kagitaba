@@ -4,8 +4,10 @@ import AppKit
 /// アプリを前に出さないパネルで出す。既定のボタンは「キャンセル」で、Return と Esc はどちらも取り消しになる。
 /// 承認はマウス（キーボードナビゲーションを入れた環境では Tab）で選ぶ（docs/browser-extension.md の「承認の画面の出し方」）。
 /// 一致する項目がないときは、このオリジンを既存の項目のログイン先に加えられる（「一致しなかったオリジンを項目に加える」）。
+/// 「承認」などの秘密に関わるボタンは、中身を出してから、またはパネルが入力を受け直してから1秒は押せない。
+/// 要求元がパネルを出す時機を操って、別のパネルに向けたクリックや Chrome に向けたキー入力で承認させないためである。
 @MainActor
-final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
+final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
     /// BrowserApproval に渡す ApprovalPresenter。
     static func present(_ request: ApprovalRequest, _ done: @escaping @MainActor (ApprovalAnswer) -> Bool) -> @MainActor () -> Void {
         let panel = ApprovalPanel(request: request, done: done)
@@ -18,6 +20,8 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
     private static var shown: [ApprovalPanel] = []
     private static let width: CGFloat = 380
     private static let choose = "加える先の項目を選んでください"
+    /// 中身を出してから、秘密に関わるボタンを押せるようになるまでの間。
+    private static let armingDelay: Duration = .seconds(1)
 
     private let request: ApprovalRequest
     private var done: (@MainActor (ApprovalAnswer) -> Bool)?
@@ -31,6 +35,12 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
     private var filtered: [LoginCandidate] = []
     /// 画面を出したときに前面だったアプリ。閉じたときに前面を返す。
     private var previous: NSRunningApplication?
+    /// 押せない間を置くボタン（承認、既存の項目に加える…、加える）。中身を作り直すたびに入れ替える。
+    private var armable: [ArmedButton] = []
+    /// 押せない間が過ぎたか。
+    private var armed = false
+    /// 押せない間の世代。中身の差し替えや入力の受け直しで増やし、古いタイマーを無視する。
+    private var arming = 0
 
     private init(request: ApprovalRequest, done: @escaping @MainActor (ApprovalAnswer) -> Bool) {
         self.request = request
@@ -44,12 +54,14 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.onCancel = { [weak self] in self?.cancelPressed() }
+        window.delegate = self
     }
 
     // MARK: 部品
 
     private func label(_ text: String, bold: Bool = false, lines: Int = 0) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: text)
+        field.isSelectable = false
         if bold { field.font = .boldSystemFont(ofSize: NSFont.systemFontSize) }
         // 幅を固定し、パネルの幅（左右の余白を含めて420）と折り返しの位置を決める。
         field.preferredMaxLayoutWidth = Self.width
@@ -66,6 +78,11 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
         let button = NSButton(title: title, target: self, action: action)
         if isDefault { button.keyEquivalent = "\r" }
         return button
+    }
+
+    /// 押せない間を置くボタン。
+    private func armedButton(_ title: String, _ action: Selector) -> ArmedButton {
+        ArmedButton(title: title, target: self, action: action)
     }
 
     /// 長い名前でパネルが広がりすぎないよう、幅に上限を設けて途中を省くポップアップ。
@@ -94,8 +111,10 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
         }
     }
 
-    /// 縦に並べた中身でパネルを作り直す。
-    private func layout(_ rows: [NSView], buttons: [NSView]) {
+    /// 縦に並べた中身でパネルを作り直す。armable のボタンは、押せない間を置き直す。first はキーボードの最初の入力先。
+    private func layout(_ rows: [NSView], buttons: [NSView], armable: [ArmedButton] = [], first: NSView? = nil) {
+        self.armable = armable
+        disarm()
         let buttonRow = NSStackView(views: buttons)
         buttonRow.spacing = 12
         let stack = NSStackView(views: rows + [buttonRow])
@@ -106,7 +125,44 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
         stack.setCustomSpacing(20, after: rows.last!)
         window.contentView = stack
         window.setContentSize(stack.fittingSize)
+        window.makeFirstResponder(first ?? buttons.first)
+        // 入力を受けている最中に中身を差し替えたときは、ここから数え直す。出したときは、入力を受けた時点から数える。
+        if window.isKeyWindow { arm() }
     }
+
+    // MARK: 押せない間
+
+    /// 秘密に関わるボタンをすぐ押せなくする。
+    private func disarm() {
+        arming += 1
+        armed = false
+        for button in armable { button.armedAt = .infinity }
+        refreshEnabled()
+    }
+
+    /// 押せない間を置いてから、押せるようにする。押せるようになった時刻より前に始まった押下は、ボタンが受け付けない。
+    private func arm() {
+        disarm()
+        let generation = arming
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.armingDelay)
+            guard let self, self.arming == generation else { return }
+            self.armed = true
+            let now = ProcessInfo.processInfo.systemUptime
+            for button in self.armable { button.armedAt = now }
+            self.refreshEnabled()
+        }
+    }
+
+    /// ボタンを押せるかを、押せない間と、加える先を選んだかで決める。
+    private func refreshEnabled() {
+        for button in armable { button.isEnabled = armed && (button !== addButton || selectedTarget != nil) }
+    }
+
+    /// 入力を受け直したときは数え直す。そのきっかけになったクリックでは押せない。
+    func windowDidBecomeKey(_ notification: Notification) { arm() }
+    /// 入力を受けなくなったら、すぐ押せなくする。
+    func windowDidResignKey(_ notification: Notification) { disarm() }
 
     private var intro: [NSView] {
         [label("Chrome のページに入力しようとしています。自分で Kagitaba のボタンを押した直後で、下のオリジンが Chrome のアドレスバーと同じでなければ、キャンセルしてください。"),
@@ -121,10 +177,8 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
         let cancel = button("キャンセル", #selector(cancelPressed), isDefault: true)
         guard !request.candidates.isEmpty else {
             rows.append(label("このオリジンに一致する項目はありません。正規のログイン先だと確かめられたときは、既存の項目にこのオリジンを加えられます。"))
-            var buttons: [NSView] = [cancel]
-            buttons.append(button("既存の項目に加える…", #selector(showAdding)))
-            buttons.append(button("オリジンをコピー", #selector(copyOrigin)))
-            return layout(rows, buttons: buttons)
+            let adding = armedButton("既存の項目に加える…", #selector(showAdding))
+            return layout(rows, buttons: [cancel, adding, button("オリジンをコピー", #selector(copyOrigin))], armable: [adding])
         }
         switch request.fields {
         case .both: break
@@ -139,11 +193,13 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
             choice = list
             rows += [label("入力する項目を選んでください。"), list]
         }
-        layout(rows, buttons: [cancel, button("承認", #selector(approvePressed))])
+        let approve = armedButton("承認", #selector(approvePressed))
+        layout(rows, buttons: [cancel, approve], armable: [approve])
     }
 
     /// このオリジンを加える先の項目を選ぶ画面。
     @objc private func showAdding() {
+        guard armed else { return }
         let search = NSSearchField()
         search.placeholderString = "項目名、ユーザー名、ウェブサイトで絞り込む"
         search.delegate = self
@@ -161,11 +217,10 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
         targetDetail = detail
         let rows: [NSView] = [label("次のオリジンを、選んだ項目のログイン先に加えます。オリジンが Chrome のアドレスバーと同じで、そのアカウントの正規のログイン先だと確かめてください。"),
                               label(request.origin.text, bold: true), search, list, detail]
-        let add = button("加える", #selector(addPressed))
+        let add = armedButton("加える", #selector(addPressed))
         addButton = add
-        layout(rows, buttons: [button("キャンセル", #selector(cancelPressed), isDefault: true), add])
+        layout(rows, buttons: [button("キャンセル", #selector(cancelPressed), isDefault: true), add], armable: [add], first: search)
         targetChanged()
-        window.makeFirstResponder(search)
     }
 
     /// 加えた結果を示す画面。今回の要求は取り消しになっている。
@@ -191,7 +246,7 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
 
     @objc private func targetChanged() {
         guard let detail = targetDetail else { return }
-        addButton?.isEnabled = selectedTarget != nil
+        refreshEnabled()
         if let item = selectedTarget {
             detail.stringValue = "現在のウェブサイト：" + (item.website.isEmpty ? "（なし）" : item.website)
         } else {
@@ -239,12 +294,13 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate {
     @objc private func closePressed() { close(returningFocus: true) }
 
     @objc private func approvePressed() {
+        guard armed else { return }
         let index = choice.map { $0.selectedItem?.tag ?? -1 } ?? 0
         finish(request.candidates.indices.contains(index) ? .approve(row: request.candidates[index].row) : .cancel)
     }
 
     @objc private func addPressed() {
-        guard let item = selectedTarget, let callback = done else { return }
+        guard armed, let item = selectedTarget, let callback = done else { return }
         // 結果を示すまで画面は閉じない。要求は取り消しになる。結果の画面は、ロックや連携を切ったときに BrowserApproval が閉じる。
         done = nil
         let added = callback(.addOrigin(row: item.row, uuid: item.uuid))
@@ -269,4 +325,20 @@ private final class CancelPanel: NSPanel {
     var onCancel: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { onCancel?() }
+}
+
+/// 押せるようになった時刻（armedAt、システムの起動からの秒数）より前に始まった押下と、キーの繰り返しを受け付けないボタン。
+/// 押せない間に押し始めて、押せるようになってから離すことで承認させないためである。
+private final class ArmedButton: NSButton {
+    var armedAt: TimeInterval = .infinity
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, event.timestamp >= armedAt else { return }
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard isEnabled, !event.isARepeat, event.timestamp >= armedAt else { return }
+        super.keyDown(with: event)
+    }
 }
