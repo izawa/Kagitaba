@@ -5,19 +5,30 @@ import Foundation
 final class FakeBiometrics {
     final class Attempt {
         let reason: String
+        let key: Data
         var cancelled = false
         var continuation: CheckedContinuation<BiometricOutcome<Void>, Never>?
-        init(_ reason: String) { self.reason = reason }
+        init(_ reason: String, key: Data) { self.reason = reason; self.key = key }
     }
 
     var available = true
+    /// false のあいだ、鍵を作れない。
+    var keysAvailable = true
+    /// 作った鍵。照合で使われた鍵と照らし合わせる。
+    private(set) var keys: [Data] = []
     private(set) var attempts: [Attempt] = []
 
     var gate: Biometrics {
         Biometrics(
             available: { self.available },
-            begin: { reason in
-                let attempt = Attempt(reason)
+            makeKey: {
+                guard self.keysAvailable else { return nil }
+                let key = Data("架空の鍵\(self.keys.count)".utf8)
+                self.keys.append(key)
+                return key
+            },
+            begin: { reason, key in
+                let attempt = Attempt(reason, key: key)
                 self.attempts.append(attempt)
                 let result = Task { @MainActor in
                     await withCheckedContinuation { attempt.continuation = $0 }
@@ -67,6 +78,7 @@ extension RoundTrip {
         require(session.resumeWithBiometrics() == nil, "照合を二重に始めた")
         session.resume(password)
         require(fake.attempts.count == 1 && fake.attempts[0].reason == "「\(file.lastPathComponent)」の編集に戻る", "照合の数と説明")
+        require(fake.keys.count == 1 && fake.attempts[0].key == fake.keys[0], "開くときに作った鍵で照合する")
         require(session.screenLocked, "照合中にパスフレーズで戻った")
         try await fake.answer(0, .verified(()), completion: first)
         require(!session.screenLocked && session.dirty && !session.verifyingBiometrics && session.message == nil, "指紋で戻る")
@@ -107,6 +119,24 @@ extension RoundTrip {
         try await fake.answer(6, .verified(()), completion: stale)
         require(session.screenLocked && session.canResumeWithBiometrics, "開き直したあとに古い成功で戻した")
         session.resume(password)
+        require(fake.keys.count == 2, "開き直すと鍵を作り直す")
+
+        // 隠したあとにパスフレーズで戻っても、鍵は作り直さない（戻る前に足された指紋を認めない）。
+        try hideWithEdit()
+        session.resume(password)
+        try hideWithEdit()
+        require(fake.keys.count == 2 && session.canResumeWithBiometrics, "パスフレーズで戻っても鍵を作り直さない")
+        session.resume(password)
         session.lock()
+
+        // 鍵を作れなければ、Touch ID で戻るボタンを出さない。
+        fake.keysAvailable = false
+        session.unlock(password)
+        try await settle()
+        try hideWithEdit()
+        require(session.screenLocked && !session.canResumeWithBiometrics && session.resumeWithBiometrics() == nil, "鍵がなければ指紋で戻れない")
+        session.resume(password)
+        session.lock()
+        require(!session.canResumeWithBiometrics, "ロックで鍵を捨てる")
     }
 }

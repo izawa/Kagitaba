@@ -57,7 +57,7 @@ extension Enrollments {
         remove: { url in try EnrollmentStore.delete(EnrollmentStore.account(url)) },
         begin: { url, reason in
             let account = EnrollmentStore.account(url)
-            // 失敗しても登録は消さない。次にパスフレーズで開いたときに包み直して直す。
+            // 失敗しても登録は消さない。次にパスフレーズで開いたときに、更新するかを利用者にたずねる。
             // キーチェーンの確認を利用者が取り消したときは、取り消しとして扱う。
             return TouchID.attempt(other: { error in
                 if case EnrollmentError.keychain(errSecUserCanceled) = error { return .cancelled }
@@ -87,8 +87,9 @@ struct EnrollmentRecord: Codable {
 
 enum EnrollmentStore {
     static let service = "org.izawa.Kagitaba.touch-id"
-    static let unusable = "Touch ID の登録を使えませんでした。保管庫のパスフレーズを入力してください。入力すると登録を更新します。"
-    static let expired = "前回パスフレーズを入力してから2週間経ちました。保管庫のパスフレーズを入力してください。"
+    static let unusable = "Touch ID の登録を使えませんでした。保管庫のパスフレーズを入力してください。開いたあとで、登録を更新するかたずねます。"
+    static let expired = "Touch ID の登録に使ったパスフレーズの入力から2週間経ちました。保管庫のパスフレーズを入力してください。開いたあとで、登録を更新するかたずねます。"
+    static let staleVerification = "前回パスフレーズを入力してから2週間経ったので、登録できません。ロックしてパスフレーズで開き直してから、もう一度選んでください。"
     private static let info = Data("Kagitaba Touch ID enrollment v1".utf8)
 
     /// 登録の識別子。保管庫のパス。本体の読み込みと同じく、シンボリックリンクはたどらない。
@@ -110,12 +111,7 @@ enum EnrollmentStore {
 
     /// 新しい SE 鍵を作り、パスフレーズを包む。作るときに指紋は求められない。
     static func seal(_ passphrase: Data, account: String, enteredAt: Date) throws -> EnrollmentRecord {
-        var error: Unmanaged<CFError>?
-        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-                                                           [.privateKeyUsage, .biometryCurrentSet], &error) else {
-            throw error!.takeRetainedValue() as Error
-        }
-        let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
+        let key = try TouchID.makeKey()
         return try seal(passphrase, to: key.publicKey, keyData: key.dataRepresentation, account: account, enteredAt: enteredAt)
     }
 
@@ -144,7 +140,7 @@ enum EnrollmentStore {
                                 authenticating: associatedData(account: account, version: record.version, enteredAt: record.passphraseEnteredAt))
     }
 
-    // ログインキーチェーン（ファイル型）の汎用パスワード項目。作った Kagitaba の署名だけが確認なしで中身を読める。
+    // 既定のキーチェーン（通常はログインキーチェーン。ファイル型）の汎用パスワード項目。作った Kagitaba の署名だけが確認なしで中身を読める。
     // kSecAttrAccessible は指定しない（ファイル型のキーチェーンには効かない。指紋の制限は SE 鍵にかけている）。
     private static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
@@ -173,24 +169,27 @@ enum EnrollmentStore {
         return try PropertyListDecoder().decode(EnrollmentRecord.self, from: data)
     }
 
-    /// 新しい値を作り終えてから、既存の項目を置き換える（先に消さない）。
+    /// 一致する項目をすべて消してから、新しい項目を足す。既存の項目は書き換えない。
+    /// ほかのプロセスが先に置いた項目に書き込むと、そのアクセス制御のままパスフレーズを渡してしまうので、常に Kagitaba が作り手になる。
+    /// 消せなければ足さずに投げる。消してから足すまでのあいだに同じ項目が置かれていれば、足せずに投げる。
     static func save(_ record: EnrollmentRecord, account: String) throws {
-        let values: [String: Any] = [kSecValueData as String: try PropertyListEncoder().encode(record),
-                                     kSecAttrGeneric as String: Data(String(record.passphraseEnteredAt.timeIntervalSince1970).utf8)]
-        let status = SecItemUpdate(query(account) as CFDictionary, values as CFDictionary)
-        if status == errSecItemNotFound {
-            var q = query(account).merging(values) { $1 }
-            q[kSecAttrLabel as String] = "Kagitaba Touch ID（\(URL(fileURLWithPath: account).lastPathComponent)）"
-            let added = SecItemAdd(q as CFDictionary, nil)
-            guard added == errSecSuccess else { throw EnrollmentError.keychain(added) }
-        } else if status != errSecSuccess {
-            throw EnrollmentError.keychain(status)
-        }
+        var q = query(account)
+        q[kSecValueData as String] = try PropertyListEncoder().encode(record)
+        q[kSecAttrGeneric as String] = Data(String(record.passphraseEnteredAt.timeIntervalSince1970).utf8)
+        q[kSecAttrLabel as String] = "Kagitaba Touch ID（\(URL(fileURLWithPath: account).lastPathComponent)）"
+        try delete(account)
+        let added = SecItemAdd(q as CFDictionary, nil)
+        guard added == errSecSuccess else { throw EnrollmentError.keychain(added) }
     }
 
+    /// 一致する項目をすべて消す（検索リストの複数のキーチェーンにあってもよい）。もともとなければ何もしない。消せなければ投げる。
     static func delete(_ account: String) throws {
-        let status = SecItemDelete(query(account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw EnrollmentError.keychain(status) }
+        for _ in 0..<16 {
+            let status = SecItemDelete(query(account) as CFDictionary)
+            if status == errSecItemNotFound { return }
+            guard status == errSecSuccess else { throw EnrollmentError.keychain(status) }
+        }
+        throw EnrollmentError.keychain(errSecDuplicateItem)
     }
 }
 

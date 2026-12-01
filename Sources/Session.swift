@@ -109,6 +109,11 @@ final class VaultSession: ObservableObject {
     private var unlocking = false
     /// 開いている保管庫のパスフレーズを、最後に入力して確かめた日時。Touch ID の期限の起点にする。
     private var passphraseVerifiedAt: Date?
+    /// 「Touch ID で戻る」に使う鍵。保管庫を開く操作の始めに、その時点で登録されている指紋に結び付けて作る。
+    /// あとから指紋を足すと使えなくなるので、Mac のログインパスワードで指紋を足しても戻れない。ロックで捨てる。
+    private var resumeKey: Data?
+    /// Touch ID で開けなかった保管庫と、その理由。次にその保管庫をパスフレーズで開いたとき、登録を更新するかたずねる。
+    private var pendingRenewals: [URL: EnrollmentUpdate] = [:]
     private var autoLockRequested = false
     private var key = Data()
     private var version: SHA256.Digest?
@@ -118,17 +123,21 @@ final class VaultSession: ObservableObject {
     private let clipboard: Clipboard
     private let biometrics: Biometrics
     private let enrollments: Enrollments
+    /// Touch ID の登録を更新するかを利用者にたずねる。更新するなら true。試験では差し替える。
+    private let askEnrollmentUpdate: @MainActor (EnrollmentUpdate, String) -> Bool
     /// 今の時刻。試験では差し替えて、Touch ID の期限を確かめる。
     private let now: () -> Date
 
     /// enrollments の既定は何も保存しない登録。アプリは .keychain を渡す。
     init(clipboard: Clipboard? = nil, biometrics: Biometrics = .touchID, enrollments: Enrollments = .none,
+         askEnrollmentUpdate: @escaping @MainActor (EnrollmentUpdate, String) -> Bool = { EnrollmentUpdate.ask($0, name: $1) },
          now: @escaping () -> Date = { Date() }, writeArchive: @escaping @Sendable (Data, URL, SHA256.Digest?, Bool) throws -> VaultFile.Outcome = {
         try VaultFile.write($0, to: $1, expected: $2, purgeBackups: $3)
     }) {
         self.clipboard = clipboard ?? Clipboard()
         self.biometrics = biometrics
         self.enrollments = enrollments
+        self.askEnrollmentUpdate = askEnrollmentUpdate
         self.now = now
         self.writeArchive = writeArchive
     }
@@ -213,6 +222,7 @@ final class VaultSession: ObservableObject {
         let write = writeArchive
         busy = true
         busyMessage = "保管庫を作っています"
+        let resume = makeResumeKey()
         Task {
             defer { finishBusy() }
             do {
@@ -226,13 +236,15 @@ final class VaultSession: ObservableObject {
                 document = created
                 version = digest
                 key = secret
+                resumeKey = resume
                 shelf = .items
                 selection = nil
                 dirty = !synced
                 // 同じ場所に以前あった保管庫の登録が残っていれば消す。消せなくても、新しい保管庫を登録し直すことはしない。
                 var removed = true
                 do { try enrollments.remove(target) } catch { removed = false }
-                confirmTypedPassphrase(updatingEnrollment: false)
+                passphraseVerifiedAt = now()
+                refreshEnrollmentState()
                 if !synced { fail(VaultError.durability) }
                 if !removed {
                     message = (message.map { $0 + "\n" } ?? "") +
@@ -269,12 +281,12 @@ final class VaultSession: ObservableObject {
 
     func unlock(_ password: String) {
         guard !verifyingBiometrics, !password.isEmpty else { return }
-        open(with: Data(password.utf8), typed: true)
+        open(with: Data(password.utf8), typed: true, resume: makeResumeKey())
     }
 
-    /// 保管庫を復号して開く。typed はパスフレーズを入力したかどうか。入力したなら、登録があれば包み直して期限を延ばす。
-    /// Touch ID で取り出したときは、enteredAt にそのパスフレーズを最後に入力した日時を渡す。
-    private func open(with secret: Data, typed: Bool, enteredAt: Date? = nil) {
+    /// 保管庫を復号して開く。typed はパスフレーズを入力したかどうか。入力したなら、登録の期限切れなどがあれば更新するかたずねる。
+    /// Touch ID で取り出したときは、enteredAt にそのパスフレーズを最後に入力した日時を渡す。resume は「Touch ID で戻る」に使う鍵。
+    private func open(with secret: Data, typed: Bool, enteredAt: Date? = nil, resume: Data?) {
         guard !busy, document == nil, let url else { return }
         let generation = lockRequests
         busy = true
@@ -296,17 +308,21 @@ final class VaultSession: ObservableObject {
                 document = loaded
                 version = digest
                 key = secret
+                resumeKey = resume
                 selection = loaded.entries.first(where: { $0.shelf == .items })?.id
-                if !typed {
+                if typed {
+                    confirmTypedPassphrase()
+                } else {
+                    // Touch ID で開けたので、前に開けなかったときの更新の問いは要らない。
+                    pendingRenewals[url] = nil
                     passphraseVerifiedAt = enteredAt
-                } else if !confirmTypedPassphrase() {
-                    message = "保管庫は開きましたが、Touch ID の登録を更新できませんでした。"
                 }
             } catch {
                 guard lockRequests == generation, self.url == url else { return }
-                // 登録したパスフレーズで開けなくても登録は消さない。パスフレーズで開けば包み直して直る。
+                // 登録したパスフレーズで開けなくても登録は消さない。パスフレーズで開いたときに、更新するかたずねる。
                 if !typed, case VaultError.unlock = error {
-                    message = "登録したパスフレーズでは開けませんでした。保管庫のパスフレーズを入力してください。入力すると登録を更新します。"
+                    pendingRenewals[url] = .unusable
+                    message = "登録したパスフレーズでは開けませんでした。保管庫のパスフレーズを入力してください。開いたあとで、登録を更新するかたずねます。"
                 } else {
                     fail(error)
                 }
@@ -357,14 +373,13 @@ final class VaultSession: ObservableObject {
                 if let newKey {
                     key.resetBytes(in: 0..<key.count)
                     key = newKey
-                    let enrollmentUpdated = confirmTypedPassphrase()
                     let backups = VaultFile.backupDirectoryName(for: destination.lastPathComponent)
                     message = !synced ? "新しいパスフレーズで保管庫を更新しましたが、ディスクとの同期に失敗しました。別名で保存して確認してください。" +
                         (removeBackups ? "古いバックアップは削除していません。" : "") :
                         !removeBackups ? "パスフレーズを変更しました。" :
                         outcome.backupsLeft ? "パスフレーズを変更しましたが、古いバックアップを削除しきれませんでした。Finder で「\(backups)」を確かめてください。" :
                         "パスフレーズを変更し、古いバックアップを削除しました。"
-                    if !enrollmentUpdated { message! += "Touch ID の登録は更新できなかったので、新しいパスフレーズで開き直してください。" }
+                    confirmTypedPassphrase(changed: true)
                 } else if !synced {
                     fail(VaultError.durability)
                 }
@@ -487,7 +502,7 @@ final class VaultSession: ObservableObject {
         guard screenLocked, !busy, !verifyingBiometrics else { return }
         if key.elementsEqual(password.utf8) {
             screenLocked = false
-            if !confirmTypedPassphrase() { message = "Touch ID の登録を更新できませんでした。" }
+            confirmTypedPassphrase()
         } else {
             message = "パスフレーズが一致しません。"
         }
@@ -495,19 +510,20 @@ final class VaultSession: ObservableObject {
 
     /// 画面だけを隠しているとき、「Touch ID で戻る」を出すかどうか。
     var canResumeWithBiometrics: Bool {
-        screenLocked && !busy && !verifyingBiometrics && biometrics.available()
+        screenLocked && !busy && !verifyingBiometrics && resumeKey != nil && biometrics.available()
     }
 
     /// 画面だけを隠しているとき、指紋で照合して表示を戻す。パスフレーズはメモリにあるので、保存した秘密は使わない。
+    /// 照合には、保管庫を開くときに作った鍵を使う。開いたあとに足した指紋では戻れない。
     /// 照合のあいだにロックや自動ロック、保管庫の切り替えがあれば、照合の結果は使わない。
     /// 押したときに Touch ID が使えなくなっていれば（ロックアウトなど）、その理由を知らせる。
     /// 戻り値は照合の完了を処理する Task。試験が完了を待つために使う。
     @discardableResult
     func resumeWithBiometrics() -> Task<Void, Never>? {
-        guard screenLocked, !busy, !verifyingBiometrics, document != nil, let target = url else { return nil }
+        guard screenLocked, !busy, !verifyingBiometrics, document != nil, let target = url, let resumeKey else { return nil }
         let generation = lockRequests
         // Task を始める前に試行を登録し、すぐにロックされても取り消せるようにする。
-        let attempt = biometrics.begin("「\(target.lastPathComponent)」の編集に戻る")
+        let attempt = biometrics.begin("「\(target.lastPathComponent)」の編集に戻る", resumeKey)
         biometricAttempt = attempt
         verifyingBiometrics = true
         return Task {
@@ -522,6 +538,11 @@ final class VaultSession: ObservableObject {
             case .failed(let reason): message = reason
             }
         }
+    }
+
+    /// 「Touch ID で戻る」に使う鍵を作る。Touch ID が使えなければ nil（戻るボタンを出さない）。
+    private func makeResumeKey() -> Data? {
+        biometrics.available() ? biometrics.makeKey() : nil
     }
 
     /// 進行中の照合を取り消し、その結果を使わないようにする。
@@ -545,6 +566,8 @@ final class VaultSession: ObservableObject {
     func unlockWithBiometrics() -> Task<Void, Never>? {
         guard document == nil, !busy, !verifyingBiometrics, enrollmentState == .ready, let target = url else { return nil }
         let generation = lockRequests
+        // 「Touch ID で戻る」の鍵は、指紋を求める前に作る。照合のあいだに足された指紋は、戻るときに通らない。
+        let resume = makeResumeKey()
         let attempt = enrollments.begin(target, "「\(target.lastPathComponent)」を開く")
         unlockAttempt = attempt
         verifyingBiometrics = true
@@ -558,13 +581,17 @@ final class VaultSession: ObservableObject {
             case .verified(let found):
                 // 指紋を待つあいだに期限を越えていれば開かない。
                 guard Enrollments.isFresh(found.enteredAt, now: now()) else {
+                    pendingRenewals[target] = .expired
                     message = EnrollmentStore.expired
                     refreshEnrollmentState()
                     return
                 }
-                open(with: found.passphrase, typed: false, enteredAt: found.enteredAt)
+                open(with: found.passphrase, typed: false, enteredAt: found.enteredAt, resume: resume)
             case .cancelled: break
             case .failed(let reason):
+                // 属性の日時（表示用）が期限内でも、記録の日時で期限切れと分かることがある。
+                if reason == EnrollmentStore.unusable { pendingRenewals[target] = .unusable }
+                if reason == EnrollmentStore.expired { pendingRenewals[target] = .expired }
                 message = reason
                 refreshEnrollmentState()
             }
@@ -587,7 +614,7 @@ final class VaultSession: ObservableObject {
         if enabled {
             // 期限の起点は登録した時刻ではなく、パスフレーズを入力して確かめた時刻にする。
             guard let enteredAt = passphraseVerifiedAt, Enrollments.isFresh(enteredAt, now: now()) else {
-                message = EnrollmentStore.expired
+                message = EnrollmentStore.staleVerification
                 return
             }
             do { try enrollments.enroll(url, key, enteredAt) } catch { message = "Touch ID の登録を作れませんでした。" }
@@ -597,22 +624,58 @@ final class VaultSession: ObservableObject {
         refreshEnrollmentState()
     }
 
-    /// パスフレーズを入力して正しいと確かめたときに呼ぶ。期限の起点を今にし、登録があれば包み直して期限を延ばす。
-    /// 外でパスフレーズが変わっていても、これで登録が追従する。登録を更新できなかったら false を返す。
-    /// updatingEnrollment が false なら、日時を記録するだけで登録には触れない（新しく作った保管庫など）。
-    @discardableResult
-    private func confirmTypedPassphrase(updatingEnrollment: Bool = true) -> Bool {
+    /// パスフレーズを入力して正しいと確かめたときに呼ぶ。期限の起点を今にする。
+    /// 登録は黙って包み直さない。包み直すと、そのときこの Mac に登録されている指紋（あとから足されたものを含む）で開けるようになるからだ。
+    /// 登録が期限切れか使えなかったとき、またはパスフレーズを変えたとき（changed）に限り、更新するかを利用者にたずねる。
+    /// パスフレーズを変えたときに更新しなければ、古いパスフレーズを包んだ登録を消す。
+    private func confirmTypedPassphrase(changed: Bool = false) {
         let time = now()
         passphraseVerifiedAt = time
         defer { refreshEnrollmentState() }
-        guard updatingEnrollment, let url else { return true }
-        do {
-            guard try enrollments.enteredAt(url) != nil else { return true }
-            try enrollments.enroll(url, key, time)
-            return true
-        } catch {
-            return false
+        guard let url else { return }
+        let enteredAt: Date?
+        do { enteredAt = try enrollments.enteredAt(url) } catch {
+            // 読めないときは更新も削除もせず、登録がないのか読めないのかを利用者が見分けられるよう知らせる。
+            appendMessage("Touch ID の登録を確かめられませんでした。「ファイル」→「この Mac で Touch ID で開く」で登録を確かめてください。")
+            return
         }
+        guard let enteredAt else {
+            pendingRenewals[url] = nil
+            return
+        }
+        let reason: EnrollmentUpdate? = changed ? .passphraseChanged : pendingRenewals[url] ?? (Enrollments.isFresh(enteredAt, now: time) ? nil : .expired)
+        guard let reason else { return }
+        // ロックや自動ロックを待っているあいだは、たずねない（隠した画面から登録を変えさせない）。
+        // パスフレーズを変えたときは、古いパスフレーズを包んだ登録を残さないよう、「更新しない」と同じく消す。
+        guard !autoLockRequested, !screenLocked else {
+            if changed { removeStaleEnrollment(url) }
+            return
+        }
+        let generation = lockRequests
+        let accepted = askEnrollmentUpdate(reason, url.lastPathComponent)
+        // たずねているあいだにロックや保管庫の切り替えがあれば、登録しない。パスフレーズを変えたときは、古い登録を消す。
+        guard lockRequests == generation, self.url == url, document != nil else {
+            if changed { removeStaleEnrollment(url) }
+            return
+        }
+        pendingRenewals[url] = nil
+        if accepted {
+            do { try enrollments.enroll(url, key, time) } catch {
+                appendMessage("Touch ID の登録を更新できませんでした。")
+                if changed { removeStaleEnrollment(url) }
+            }
+        } else if changed {
+            removeStaleEnrollment(url)
+        }
+    }
+
+    /// パスフレーズを変えたあと、古いパスフレーズを包んだ登録を消す。
+    private func removeStaleEnrollment(_ url: URL) {
+        do { try enrollments.remove(url) } catch { appendMessage("古いパスフレーズの Touch ID の登録を消せませんでした。「ファイル」→「この Mac で Touch ID で開く」で登録を確かめてください。") }
+    }
+
+    private func appendMessage(_ text: String) {
+        message = (message.map { $0 + "\n" } ?? "") + text
     }
 
     /// 選んでいる保管庫の、この Mac での Touch ID の登録の状態。期限は今の時刻で判定する。
@@ -659,6 +722,7 @@ final class VaultSession: ObservableObject {
         key.resetBytes(in: 0..<key.count)
         key = Data()
         passphraseVerifiedAt = nil
+        resumeKey = nil
         preview = nil
         attachmentsOnly = false
         document = nil
@@ -674,5 +738,33 @@ final class VaultSession: ObservableObject {
 
     private func fail(_ error: Error) {
         message = (error as? VaultError)?.errorDescription ?? "ファイルを処理できません。アクセス権と空き容量を確認してください。"
+    }
+}
+
+/// パスフレーズを入力したあと、Touch ID の登録を更新するかたずねる理由。
+enum EnrollmentUpdate: Equatable, Sendable {
+    /// 前回の登録から期限が過ぎた。
+    case expired
+    /// 登録を使えなかった（指紋の登録が変わった、外でパスフレーズが変わったなど）。
+    case unusable
+    /// パスフレーズを変えた。更新しなければ登録を消す。
+    case passphraseChanged
+
+    /// アラートでたずねる。既定のボタンは「更新しない」。name は保管庫のファイル名。
+    @MainActor
+    static func ask(_ reason: EnrollmentUpdate, name: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Touch ID で開く登録を更新しますか？"
+        let cause: String
+        switch reason {
+        case .expired: cause = "登録に使ったパスフレーズの入力から2週間経ったので、Touch ID では開けなくなっています。"
+        case .unusable: cause = "Touch ID の登録を使えませんでした。この Mac の指紋の登録が変わった場合などに起こります。"
+        case .passphraseChanged: cause = "パスフレーズを変えたので、今の登録では開けません。更新しなければ登録を消します。"
+        }
+        alert.informativeText = cause + "更新すると、今この Mac に登録されているすべての指紋で「\(name)」を開けるようになります。" +
+            "心当たりのない指紋がないか、システム設定の「Touch ID とパスワード」で確かめてから更新してください。"
+        alert.addButton(withTitle: "更新しない")
+        alert.addButton(withTitle: "更新する")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 }
