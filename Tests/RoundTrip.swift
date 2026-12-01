@@ -75,13 +75,55 @@ import Darwin
         do { try VaultFile.write(original, to: file, expected: nil); fatalError("別名保存時の上書き") }
         catch VaultError.exists {}
         require(try VaultFile.read(file) == next, "競合後の内容")
-        // 別の Kagitaba が保存中の状態を、同じディレクトリのロックを保持して再現する。
-        let holder = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        // 別の Kagitaba が保存中の状態を、同じフォルダのロックファイルのロックを保持して再現する。
+        let lockFile = root.appendingPathComponent(".kagitaba.lock")
+        let lockInfo = try FileManager.default.attributesOfItem(atPath: lockFile.path)
+        require((lockInfo[.posixPermissions] as? NSNumber)?.intValue == 0o600 && (lockInfo[.size] as? NSNumber)?.intValue == 0, "ロックファイルの権限と大きさ")
+        let holder = open(lockFile.path, O_RDONLY | O_CLOEXEC)
         require(holder >= 0 && flock(holder, LOCK_EX | LOCK_NB) == 0, "ロックの取得")
         do { try VaultFile.write(original, to: file, expected: SHA256.hash(data: next)); fatalError("保存中のロックを無視") }
         catch VaultError.busy {}
         close(holder)
         require(try VaultFile.read(file) == next, "ロック中の内容")
+        // フォルダそのもののロック（ほかのアカウントでも握れる）では、保存を妨げられない。
+        let folderHolder = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        require(folderHolder >= 0 && flock(folderHolder, LOCK_EX | LOCK_NB) == 0, "フォルダのロックの取得")
+        try VaultFile.write(next, to: file, expected: SHA256.hash(data: next))
+        close(folderHolder)
+        // ロックファイルが、ほかの利用者に権限があるもの、ほかの名前があるもの、空でないものなら保存しない。
+        chmod(lockFile.path, 0o644)
+        do { try VaultFile.write(next, to: file, expected: SHA256.hash(data: next)); fatalError("ほかの利用者が読めるロックファイルで保存") } catch VaultError.write {}
+        chmod(lockFile.path, 0o600)
+        let alias = root.appendingPathComponent("ロックファイルの別名")
+        try FileManager.default.linkItem(at: lockFile, to: alias)
+        do { try VaultFile.write(next, to: file, expected: SHA256.hash(data: next)); fatalError("別名のあるロックファイルで保存") } catch VaultError.write {}
+        try FileManager.default.removeItem(at: alias)
+        try Data("中身".utf8).write(to: lockFile)
+        do { try VaultFile.write(next, to: file, expected: SHA256.hash(data: next)); fatalError("空でないロックファイルで保存") } catch VaultError.write {}
+        try FileManager.default.removeItem(at: lockFile)
+        // ACL は、許可の項目があれば認めず、拒否だけなら認める（ホームのフォルダの既定は拒否だけ）。
+        func acl(_ path: String, _ rule: String, remove: Bool = false) throws {
+            let chmod = Process()
+            chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
+            chmod.arguments = [remove ? "-N" : "+a", rule, path].filter { !$0.isEmpty }
+            try chmod.run()
+            chmod.waitUntilExit()
+            require(chmod.terminationStatus == 0, "ACL の設定")
+        }
+        try VaultFile.write(next, to: file, expected: SHA256.hash(data: next))   // ロックファイルを作り直す
+        try acl(lockFile.path, "everyone deny delete")
+        try VaultFile.write(next, to: file, expected: SHA256.hash(data: next))
+        try acl(lockFile.path, "everyone allow read")
+        do { try VaultFile.write(next, to: file, expected: SHA256.hash(data: next)); fatalError("許可の ACL があるロックファイルで保存") } catch VaultError.write {}
+        try acl(lockFile.path, "", remove: true)
+        try acl(root.path, "everyone deny delete")
+        try VaultFile.write(next, to: file, expected: SHA256.hash(data: next))
+        try acl(root.path, "everyone allow add_file")
+        do { try VaultFile.write(next, to: file, expected: SHA256.hash(data: next)); fatalError("許可の ACL があるフォルダで保存") } catch VaultError.write {}
+        try acl(root.path, "", remove: true)
+        // ロックファイルの名前（大文字と小文字は区別しない）は、保管庫の保存先に使えない。
+        do { try VaultFile.write(next, to: root.appendingPathComponent(".Kagitaba.Lock"), expected: nil); fatalError("ロックファイルの名前で保存") } catch VaultError.reservedName {}
+        require(try VaultFile.read(file) == next, "ロックファイルを確かめたあとの内容")
         do { _ = try VaultCodec.transform(1, next, Data("誤り".utf8)); fatalError("認証") } catch VaultError.unlock {}
         var tampered = next
         tampered[tampered.count-1] ^= 1

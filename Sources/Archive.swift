@@ -18,7 +18,7 @@ enum VaultError: LocalizedError {
         case .busy: return "保存先のフォルダがロックされています。ほかの Kagitaba が保存している可能性があります。少し待ってから保存し直してください。"
         case .durability: return "保存先を更新しましたが、ディスクとの同期に失敗しました。別名で保存して確認してください。"
         case .limit: return "このアプリで扱える保管庫の上限は 256 MiB です。"
-        case .reservedName: return "「.kagitaba-」で始まり「.partial」で終わる名前は Kagitaba が一時ファイルに使うので、保管庫には使えません。別の名前を指定してください。"
+        case .reservedName: return "「.kagitaba.lock」と、「.kagitaba-」で始まり「.partial」で終わる名前は、Kagitaba がロックと一時ファイルに使うので、保管庫には使えません。別の名前を指定してください。"
         case .backup: return "バックアップを作れなかったので、保管庫を更新していません。保存先のフォルダの権限と空き容量を確認してください。編集内容は「別名で保存」で残せます。"
         }
     }
@@ -322,14 +322,19 @@ enum VaultFile {
     @discardableResult
     static func write(_ encrypted: Data, to url: URL, expected: SHA256.Digest?, purgeBackups: Bool = false) throws -> Outcome {
         // 一時ファイルの名前は保存のたびに掃除するので、保管庫には使わせない。大文字と小文字を区別しないボリュームに備えて小文字で比べる。
-        guard !isPartial(url.lastPathComponent.lowercased()) else { throw VaultError.reservedName }
+        guard !isReserved(url.lastPathComponent) else { throw VaultError.reservedName }
         let dir = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard dir >= 0 else { throw VaultError.write }
         defer { close(dir) }
         guard owned(dir) else { throw VaultError.write }
-        guard flock(dir, LOCK_EX | LOCK_NB) == 0 else { throw errno == EWOULDBLOCK ? VaultError.busy : VaultError.write }
+        let lock = try lockFolder(dir, failure: .write)
+        defer { close(lock) }
+        // 以前の版はフォルダそのものに排他ロックを取る。共有のロックを取れれば、そのあいだ以前の版は保存を始められない。
+        // 取れなくても保存は止めない（ほかのアカウントがフォルダのロックを握って保存を妨げられないように）。
+        _ = flock(dir, LOCK_SH | LOCK_NB)
         // 強制終了などで残った一時ファイル（そのときの保管庫の全体の複製）を消す。ロックはフォルダ単位で、Kagitaba は
         // どの保管庫の保存でもこのロックを取るので、ここで残っているものは途中で止まった保存の残りである。
+        // 以前の版はフォルダそのものにロックを取っていたので、同じフォルダで以前の版と同時に保存しないこと。
         let name = url.lastPathComponent
         let swept = sweepPartials(in: dir)
         let tmp = try stage(encrypted, in: dir)
@@ -344,10 +349,18 @@ enum VaultFile {
         }
         guard let current = unchanged() else { throw VaultError.conflict }
         // バックアップを消すときは、ディレクトリがなければ消すものもない。開けないときは残ったものとして伝える。
-        let (backups, reachable) = try purgeBackups ? existingBackupDirectory(in: dir, for: name) : (backupDirectory(in: dir, for: name), true)
+        var (backups, reachable) = try purgeBackups ? existingBackupDirectory(in: dir, for: name) : (backupDirectory(in: dir, for: name), true)
         defer { if backups >= 0 { close(backups) } }
         // バックアップのフォルダでも一時ファイルを作って掃除するので、そのフォルダの中の保管庫の保存と重ならないようロックを取る。
-        if backups >= 0, flock(backups, LOCK_EX | LOCK_NB) != 0 { throw errno == EWOULDBLOCK ? VaultError.busy : VaultError.backup }
+        // すべて消すときにロックを取れなければ（以前の版が作った読み取り専用のフォルダなど）、本体は更新し、消し残しとして伝える。
+        var backupLock: Int32 = -1
+        if backups >= 0 {
+            do { backupLock = try lockFolder(backups, failure: .backup) } catch VaultError.backup where purgeBackups {
+                close(backups)
+                (backups, reachable) = (-1, false)
+            }
+        }
+        defer { if backupLock >= 0 { close(backupLock) } }
         if !purgeBackups {
             try keepBackup(current, in: backups)
             // バックアップを書くあいだに、ロックを取らないアプリが本体を変えていないかを確かめ直す。
@@ -362,6 +375,47 @@ enum VaultFile {
     }
 
     private static let partialPrefix = ".kagitaba-", partialSuffix = ".partial"
+    /// 保存の排他に使うロックファイルの名前。フォルダごとに一つ置き、消さない。
+    private static let lockName = ".kagitaba.lock"
+
+    /// 保管庫の保存先に使えない名前（一時ファイルとロックファイル）か。大文字と小文字を区別しないボリュームに備えて小文字で比べる。
+    private static func isReserved(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower == lockName || isPartial(lower)
+    }
+
+    /// フォルダの中のロックファイルに排他ロックを取り、その記述子を返す。閉じるとロックを放す。
+    /// フォルダそのものに取ると、そのフォルダを読めるほかのアカウントもロックを握れるので、自分だけが開けるファイルに取る。
+    /// ロックファイルは、自分が所有し、ほかの利用者に権限も ACL もなく、ほかの名前（ハードリンク）がない空の通常のファイルに限る。
+    /// 合わなければ failure を、ほかの Kagitaba が保存中なら busy を投げる。
+    private static func lockFolder(_ dir: Int32, failure: VaultError) throws -> Int32 {
+        let fd = openat(dir, lockName, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw failure }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
+              info.st_nlink == 1, info.st_size == 0, !aclAllows(fd) else { close(fd); throw failure }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let busy = errno == EWOULDBLOCK
+            close(fd)
+            throw busy ? VaultError.busy : failure
+        }
+        return fd
+    }
+
+    /// 拡張 ACL に許可の項目があるか。拒否だけの ACL（ホームのフォルダの既定など）は権限を広げないので問わない。
+    /// ACL を読めないときは、許可の項目があるものとして扱う。
+    static func aclAllows(_ fd: Int32) -> Bool {
+        guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else { return errno != ENOENT }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var entry: acl_entry_t?
+        var which = Int32(ACL_FIRST_ENTRY.rawValue)
+        while acl_get_entry(acl, which, &entry) == 0, let current = entry {
+            var tag = ACL_UNDEFINED_TAG
+            guard acl_get_tag_type(current, &tag) == 0, tag == ACL_EXTENDED_DENY else { return true }
+            which = Int32(ACL_NEXT_ENTRY.rawValue)
+        }
+        return false
+    }
 
     /// Kagitaba が作る一時ファイルの名前（.kagitaba-<UUID>.partial）かどうか。
     private static func isPartial(_ name: String) -> Bool {
@@ -390,10 +444,10 @@ enum VaultFile {
         return fsync(dir) == 0 && removedAll
     }
 
-    /// 自分が所有し、ほかの利用者が書き込めないディレクトリかどうか。
+    /// 自分が所有し、ほかの利用者が書き込めないディレクトリかどうか。ACL で許可を足したディレクトリも認めない。
     private static func owned(_ dir: Int32) -> Bool {
         var info = stat()
-        return fstat(dir, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == geteuid() && info.st_mode & 0o022 == 0
+        return fstat(dir, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == geteuid() && info.st_mode & 0o022 == 0 && !aclAllows(dir)
     }
 
     /// 一時ファイルに書いて同期し、読み戻して確かめる。作った一時ファイルの名前を返す。消すのは呼び出し側。

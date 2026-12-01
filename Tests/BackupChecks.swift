@@ -87,7 +87,7 @@ extension RoundTrip {
         let lookalike = folder.appendingPathComponent(".kagitaba-メモ.partial")
         try Data("一時ファイルに似た名前のメモ".utf8).write(to: lookalike)
         let outcome = try VaultFile.write(versions[1], to: file, expected: SHA256.hash(data: versions[10]), purgeBackups: true)
-        require(!outcome.backupsLeft && allEntries(of: file) == [".kagitaba-メモ.partial", "29991231-235959-99999.age", "39991231-235959.age", "メモ.txt"], "世代をすべて消す")
+        require(!outcome.backupsLeft && allEntries(of: file) == [".kagitaba-メモ.partial", ".kagitaba.lock", "29991231-235959-99999.age", "39991231-235959.age", "メモ.txt"], "世代をすべて消す")
         require(!FileManager.default.fileExists(atPath: stale.path) && !FileManager.default.fileExists(atPath: hardLinked.path) &&
                 FileManager.default.fileExists(atPath: lookalike.path), "保管庫のフォルダの一時ファイルを消す")
         try FileManager.default.removeItem(at: lookalike)
@@ -117,11 +117,18 @@ extension RoundTrip {
             require(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(reserved).path), "一時ファイルの名前の保存先を作った")
         }
         // バックアップのフォルダのロックを別の保存が持っていれば、保存を中止する。
-        let held = open(folder.appendingPathComponent(VaultFile.backupDirectoryName(for: "世代なし.age")).path, O_RDONLY | O_DIRECTORY)
+        let held = open(folder.appendingPathComponent(VaultFile.backupDirectoryName(for: "世代なし.age")).appendingPathComponent(".kagitaba.lock").path, O_RDONLY)
         require(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0, "バックアップのフォルダのロック")
         do { try VaultFile.write(versions[4], to: lone, expected: SHA256.hash(data: versions[3])); fatalError("バックアップのフォルダのロック中に保存した") } catch VaultError.busy {}
         close(held)
         require(try VaultFile.read(lone) == versions[3], "ロック中の本体")
+        // すべて消すときにバックアップのフォルダにロックファイルを作れなければ、本体は更新し、消し残しとして伝える。
+        let readOnly = folder.appendingPathComponent(VaultFile.backupDirectoryName(for: "世代なし.age"))
+        try FileManager.default.removeItem(at: readOnly.appendingPathComponent(".kagitaba.lock"))
+        chmod(readOnly.path, 0o500)
+        let rotated = try VaultFile.write(versions[4], to: lone, expected: SHA256.hash(data: versions[3]), purgeBackups: true)
+        chmod(readOnly.path, 0o700)
+        require(try rotated.backupsLeft && VaultFile.read(lone) == versions[4], "ロックを取れないバックアップのフォルダ")
 
         // 世代のディレクトリがシンボリックリンクか、ほかの利用者が書き込めるときは保存しない。
         let linked = folder.appendingPathComponent("リンク.age")
