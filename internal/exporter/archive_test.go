@@ -43,3 +43,13 @@ func TestOutputPathWithLinkAndParent(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOutputRejectsKagitabaPartialName(t *testing.T) {
+	dest := t.TempDir()
+	for _, name := range []string{".kagitaba-00000000-0000-0000-0000-000000000000.partial", ".Kagitaba-x.PARTIAL"} {
+		err := Write(filepath.Join(dest, name), func(fs.FileInfo) bool { return false }, []byte("架空の鍵"), func(io.Writer) error { t.Fatal("一時ファイルの名前に書き込み"); return nil })
+		if !errors.Is(err, ErrOutput) {
+			t.Fatal(name, err)
+		}
+	}
+}

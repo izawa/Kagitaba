@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"filippo.io/age"
 	"golang.org/x/sys/unix"
@@ -52,7 +53,9 @@ func outside(dir *os.File, containsDir func(fs.FileInfo) bool) bool {
 // Write は暗号化した一時ファイルを復号し、ストリーム全体のハッシュを照合してから公開する。
 func Write(name string, containsDir func(fs.FileInfo) bool, pass []byte, write func(io.Writer) error) error {
 	parent, target := filepath.Split(name)
-	if target == "" {
+	// .kagitaba-…partial は Kagitaba が保存のたびに掃除する一時ファイルの名前なので、保管庫には使わない。
+	lower := strings.ToLower(target)
+	if target == "" || (strings.HasPrefix(lower, ".kagitaba-") && strings.HasSuffix(lower, ".partial")) {
 		return ErrOutput
 	}
 	if parent == "" {

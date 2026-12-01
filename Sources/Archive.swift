@@ -3,7 +3,7 @@ import CryptoKit
 import Darwin
 
 enum VaultError: LocalizedError {
-    case unreadable, format, unlock, seal, invalidDetails, conflict, exists, duplicate, write, busy, durability, limit, backup
+    case unreadable, format, unlock, seal, invalidDetails, conflict, exists, duplicate, write, busy, durability, limit, backup, reservedName
     var errorDescription: String? {
         switch self {
         case .unreadable: return "通常のローカルファイルを選び、読み取り権限を確認してください。"
@@ -18,6 +18,7 @@ enum VaultError: LocalizedError {
         case .busy: return "保存先のフォルダがロックされています。ほかの Kagitaba が保存している可能性があります。少し待ってから保存し直してください。"
         case .durability: return "保存先を更新しましたが、ディスクとの同期に失敗しました。別名で保存して確認してください。"
         case .limit: return "このアプリで扱える保管庫の上限は 256 MiB です。"
+        case .reservedName: return "「.kagitaba-」で始まり「.partial」で終わる名前は Kagitaba が一時ファイルに使うので、保管庫には使えません。別の名前を指定してください。"
         case .backup: return "バックアップを作れなかったので、保管庫を更新していません。保存先のフォルダの権限と空き容量を確認してください。編集内容は「別名で保存」で残せます。"
         }
     }
@@ -320,14 +321,19 @@ enum VaultFile {
     /// purgeBackups のときは前の版を残さず、置き換えに成功したらバックアップをすべて消す。
     @discardableResult
     static func write(_ encrypted: Data, to url: URL, expected: SHA256.Digest?, purgeBackups: Bool = false) throws -> Outcome {
+        // 一時ファイルの名前は保存のたびに掃除するので、保管庫には使わせない。大文字と小文字を区別しないボリュームに備えて小文字で比べる。
+        guard !isPartial(url.lastPathComponent.lowercased()) else { throw VaultError.reservedName }
         let dir = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard dir >= 0 else { throw VaultError.write }
         defer { close(dir) }
         guard owned(dir) else { throw VaultError.write }
         guard flock(dir, LOCK_EX | LOCK_NB) == 0 else { throw errno == EWOULDBLOCK ? VaultError.busy : VaultError.write }
+        // 強制終了などで残った一時ファイル（そのときの保管庫の全体の複製）を消す。ロックはフォルダ単位で、Kagitaba は
+        // どの保管庫の保存でもこのロックを取るので、ここで残っているものは途中で止まった保存の残りである。
+        let name = url.lastPathComponent
+        let swept = sweepPartials(in: dir)
         let tmp = try stage(encrypted, in: dir)
         defer { unlinkat(dir, tmp, 0) }
-        let name = url.lastPathComponent
         guard let expected else {
             guard linkat(dir, tmp, dir, name, 0) == 0 else { throw errno == EEXIST ? VaultError.exists : VaultError.write }
             return Outcome(synced: fsync(dir) == 0)
@@ -340,6 +346,8 @@ enum VaultFile {
         // バックアップを消すときは、ディレクトリがなければ消すものもない。開けないときは残ったものとして伝える。
         let (backups, reachable) = try purgeBackups ? existingBackupDirectory(in: dir, for: name) : (backupDirectory(in: dir, for: name), true)
         defer { if backups >= 0 { close(backups) } }
+        // バックアップのフォルダでも一時ファイルを作って掃除するので、そのフォルダの中の保管庫の保存と重ならないようロックを取る。
+        if backups >= 0, flock(backups, LOCK_EX | LOCK_NB) != 0 { throw errno == EWOULDBLOCK ? VaultError.busy : VaultError.backup }
         if !purgeBackups {
             try keepBackup(current, in: backups)
             // バックアップを書くあいだに、ロックを取らないアプリが本体を変えていないかを確かめ直す。
@@ -349,7 +357,8 @@ enum VaultFile {
         // 新しい本体を同期できなかったときは、戻れるように古い世代を消さない。
         guard fsync(dir) == 0 else { return Outcome(synced: false, backupsLeft: purgeBackups) }
         let pruned = backups >= 0 ? prune(backups, keeping: purgeBackups ? 0 : backupGenerations) : reachable
-        return Outcome(synced: true, backupsLeft: !pruned)
+        // バックアップをすべて消すときは、保管庫のフォルダに残った一時ファイルも消せたかを含める。
+        return Outcome(synced: true, backupsLeft: !pruned || (purgeBackups && !swept))
     }
 
     private static let partialPrefix = ".kagitaba-", partialSuffix = ".partial"
@@ -358,6 +367,27 @@ enum VaultFile {
     private static func isPartial(_ name: String) -> Bool {
         guard name.hasPrefix(partialPrefix), name.hasSuffix(partialSuffix) else { return false }
         return UUID(uuidString: String(name.dropFirst(partialPrefix.count).dropLast(partialSuffix.count))) != nil
+    }
+
+    /// ディレクトリの中の一時ファイル（.kagitaba-<UUID>.partial）のうち、自分が所有する通常のファイルを消して同期する。
+    /// すべて消せたかどうかを返す。呼び出し側は、そのディレクトリで保存中の Kagitaba がないことをロックで確かめておく。
+    /// 保管庫はこの名前で保存できない（VaultError.reservedName）ので、規則に合うものは Kagitaba の一時ファイルである。
+    private static func sweepPartials(in dir: Int32) -> Bool {
+        var partials: [String] = []
+        guard eachName(in: dir, { if isPartial($0) { partials.append($0) } }) else { return false }
+        guard !partials.isEmpty else { return true }
+        return unlinkOwned(partials, in: dir)
+    }
+
+    /// 名前のうち、自分が所有する通常のファイルを消してディレクトリを同期する。すべて消せたかどうかを返す。
+    private static func unlinkOwned(_ names: [String], in dir: Int32) -> Bool {
+        var removedAll = true
+        for name in names {
+            var info = stat()
+            guard fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+                  unlinkat(dir, name, 0) == 0 else { removedAll = false; continue }
+        }
+        return fsync(dir) == 0 && removedAll
     }
 
     /// 自分が所有し、ほかの利用者が書き込めないディレクトリかどうか。
@@ -477,14 +507,7 @@ enum VaultFile {
     /// すべて消せたかどうかを返す。
     private static func prune(_ backups: Int32, keeping: Int) -> Bool {
         guard let names = backupNames(in: backups) else { return false }
-        var partials: [String] = []
-        guard eachName(in: backups, { if isPartial($0) { partials.append($0) } }) else { return false }
-        var removedAll = true
-        for name in Array(names.dropLast(keeping)) + partials {
-            var info = stat()
-            guard fstatat(backups, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
-                  unlinkat(backups, name, 0) == 0 else { removedAll = false; continue }
-        }
-        return fsync(backups) == 0 && removedAll
+        let removed = unlinkOwned(Array(names.dropLast(keeping)), in: backups)
+        return sweepPartials(in: backups) && removed
     }
 }

@@ -79,8 +79,18 @@ extension RoundTrip {
         try Data("利用者のメモ".utf8).write(to: memo)
         try Data("古い版の複製".utf8).write(to: backupDir.appendingPathComponent(".kagitaba-\(UUID().uuidString).partial"))
         try Data("一時ファイルに似た名前のメモ".utf8).write(to: backupDir.appendingPathComponent(".kagitaba-メモ.partial"))
+        // 保管庫のフォルダに強制終了で残った一時ファイルも消す。本体とハードリンクでつながったものは、名前だけを消す。
+        let stale = folder.appendingPathComponent(".kagitaba-\(UUID().uuidString).partial")
+        try Data("古い保管庫の複製".utf8).write(to: stale)
+        let hardLinked = folder.appendingPathComponent(".kagitaba-\(UUID().uuidString).partial")
+        try FileManager.default.linkItem(at: file, to: hardLinked)
+        let lookalike = folder.appendingPathComponent(".kagitaba-メモ.partial")
+        try Data("一時ファイルに似た名前のメモ".utf8).write(to: lookalike)
         let outcome = try VaultFile.write(versions[1], to: file, expected: SHA256.hash(data: versions[10]), purgeBackups: true)
         require(!outcome.backupsLeft && allEntries(of: file) == [".kagitaba-メモ.partial", "29991231-235959-99999.age", "39991231-235959.age", "メモ.txt"], "世代をすべて消す")
+        require(!FileManager.default.fileExists(atPath: stale.path) && !FileManager.default.fileExists(atPath: hardLinked.path) &&
+                FileManager.default.fileExists(atPath: lookalike.path), "保管庫のフォルダの一時ファイルを消す")
+        try FileManager.default.removeItem(at: lookalike)
         require(try FileManager.default.fileExists(atPath: memo.path) && VaultFile.read(file) == versions[1], "規則外のファイルと本体")
         // 同じ日時の番号を使い切っていたら、読めない名前の世代を作らずに保存を中止する。
         try Data("番号の上限".utf8).write(to: backupDir.appendingPathComponent("49991231-235959-9999.age"))
@@ -90,6 +100,28 @@ extension RoundTrip {
         try VaultFile.write(versions[0], to: lone, expected: nil)
         require(try !VaultFile.write(versions[1], to: lone, expected: SHA256.hash(data: versions[0]), purgeBackups: true).backupsLeft, "世代がないときの削除")
         require(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(VaultFile.backupDirectoryName(for: "世代なし.age")).path), "削除だけで世代のディレクトリを作った")
+        // 通常の保存でも、保管庫のフォルダの一時ファイルを消す。
+        let leftover = folder.appendingPathComponent(".kagitaba-\(UUID().uuidString).partial")
+        try Data("古い保管庫の複製".utf8).write(to: leftover)
+        try VaultFile.write(versions[2], to: lone, expected: SHA256.hash(data: versions[1]))
+        require(!FileManager.default.fileExists(atPath: leftover.path), "通常の保存で一時ファイルを消す")
+        // 一時ファイルの名前でもシンボリックリンクは消さず、すべて消すときは残ったと伝える。
+        let linkedPartial = folder.appendingPathComponent(".kagitaba-\(UUID().uuidString).partial")
+        try FileManager.default.createSymbolicLink(at: linkedPartial, withDestinationURL: target)
+        require(try VaultFile.write(versions[3], to: lone, expected: SHA256.hash(data: versions[2]), purgeBackups: true).backupsLeft, "消せない一時ファイルを伝えない")
+        require(try VaultFile.read(target) == Data("リンク先".utf8), "一時ファイルの名前のリンク先を変えた")
+        try FileManager.default.removeItem(at: linkedPartial)
+        // 一時ファイルの名前（大文字と小文字は区別しない）は、保管庫の保存先に使えない。
+        for reserved in [".kagitaba-\(UUID().uuidString).partial", ".Kagitaba-\(UUID().uuidString.lowercased()).PARTIAL"] {
+            do { try VaultFile.write(versions[0], to: folder.appendingPathComponent(reserved), expected: nil); fatalError("一時ファイルの名前で保存した") } catch VaultError.reservedName {}
+            require(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(reserved).path), "一時ファイルの名前の保存先を作った")
+        }
+        // バックアップのフォルダのロックを別の保存が持っていれば、保存を中止する。
+        let held = open(folder.appendingPathComponent(VaultFile.backupDirectoryName(for: "世代なし.age")).path, O_RDONLY | O_DIRECTORY)
+        require(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0, "バックアップのフォルダのロック")
+        do { try VaultFile.write(versions[4], to: lone, expected: SHA256.hash(data: versions[3])); fatalError("バックアップのフォルダのロック中に保存した") } catch VaultError.busy {}
+        close(held)
+        require(try VaultFile.read(lone) == versions[3], "ロック中の本体")
 
         // 世代のディレクトリがシンボリックリンクか、ほかの利用者が書き込めるときは保存しない。
         let linked = folder.appendingPathComponent("リンク.age")
