@@ -373,13 +373,17 @@ final class VaultSession: ObservableObject {
                 if let newKey {
                     key.resetBytes(in: 0..<key.count)
                     key = newKey
+                    // 登録の更新を先にたずねる。知らせを先に出すと、アラートと重なって入力が知らせのほうに移る。
+                    message = nil
+                    confirmTypedPassphrase(changed: true)
+                    let enrollmentNotes = message
                     let backups = VaultFile.backupDirectoryName(for: destination.lastPathComponent)
                     message = !synced ? "新しいパスフレーズで保管庫を更新しましたが、ディスクとの同期に失敗しました。別名で保存して確認してください。" +
                         (removeBackups ? "古いバックアップは削除していません。" : "") :
                         !removeBackups ? "パスフレーズを変更しました。" :
                         outcome.backupsLeft ? "パスフレーズを変更しましたが、古いバックアップを削除しきれませんでした。Finder で「\(backups)」を確かめてください。" :
                         "パスフレーズを変更し、古いバックアップを削除しました。"
-                    confirmTypedPassphrase(changed: true)
+                    if let enrollmentNotes { appendMessage(enrollmentNotes) }
                 } else if !synced {
                     fail(VaultError.durability)
                 }
