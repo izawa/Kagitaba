@@ -4,7 +4,7 @@ Kagitaba は、age で暗号化した保管庫を開き、項目を閲覧・追�
 
 ## インストール
 
-配布用の dmg（`Kagitaba-<版>-<CPU>.dmg`）を開き、Kagitaba を Applications へドラッグします。dmg は Developer ID で署名し、Apple の公証を通したものです。名前の `<CPU>`（`arm64` など）と同じ CPU の Mac でだけ動きます。ソースからビルドする場合は「ビルドと検証」を見てください。
+配布用の dmg（`Kagitaba-<版>-<CPU>.dmg`）を開き、Kagitaba を Applications へドラッグします。dmg は Developer ID で署名し、Apple の公証を通したものです。配布する dmg は Apple シリコンの Mac（`arm64`）向けで、macOS 14 以降で動きます。Intel の Mac には配布していないので、使う場合はソースからビルドしてください。ソースからビルドする場合は「ビルドと検証」を見てください。
 
 ## 始め方
 
