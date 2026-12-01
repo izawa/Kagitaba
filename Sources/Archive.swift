@@ -66,6 +66,18 @@ struct Entry: Identifiable {
     var loginOrigins: [String] = []
     /// vault_login_origins が文字列の配列でない。壊れた値を黙って上書きしないよう、ログイン先を変えられない。
     var loginOriginsBroken = false
+    /// 移行元のデータのウェブサイト（source_base64 の location）。旧保管庫では暗号化も認証もされていない。
+    var sourceLocation: String? = nil
+    /// ウェブサイトを Kagitaba で書いた（vault_url がある）か。
+    var websiteWritten = true
+    /// この版以降の編集で、利用者がウェブサイトを書いた（vault_url_confirmed）か。
+    var websiteConfirmed = false
+    /// Chrome 拡張機能の照合に使えるウェブサイトか。利用者が書いたもの（vault_url_confirmed）か、Kagitaba で書いていて、
+    /// 移行元のデータのウェブサイトと（バイト単位で）違うものに限る。以前の版は、どの欄を編集しても location をそのまま
+    /// vault_url に写したので、印がなく同じ値なら確かめた証拠にならない。
+    var websiteVerified: Bool {
+        websiteWritten && (websiteConfirmed || !(sourceLocation.map { Array(website.utf8) == Array($0.utf8) } ?? false))
+    }
 
     enum Shelf: Hashable { case items, trash, undetermined }
     var shelf: Shelf { undetermined ? .undetermined : (deleted ? .trash : .items) }
@@ -85,6 +97,14 @@ struct VaultDocument {
         let id, status, source_base64, vault_title, vault_url: String?
         let deleted, index_deleted, item_deleted: Bool?
         let issues: [String]?
+    }
+    /// vault_url_confirmed。真偽値でなければ印がないものとして扱い、保管庫の読み込みを止めない。
+    private struct Confirmed: Decodable {
+        let confirmed: Bool
+        enum CodingKeys: String, CodingKey { case vault_url_confirmed }
+        init(from decoder: Decoder) throws {
+            confirmed = (try? decoder.container(keyedBy: CodingKeys.self).decode(Bool.self, forKey: .vault_url_confirmed)) ?? false
+        }
     }
     // vault_category は種類の表示にだけ使う。文字列でなければ指定なしとして扱い、保管庫の読み込みを止めない。
     private struct Category: Decodable {
@@ -184,7 +204,9 @@ struct VaultDocument {
                                      website: meta.vault_url ?? source?.location ?? "", category: category, deleted: meta.deleted ?? false,
                                      undetermined: undetermined, editable: editable, status: meta.status ?? "", issues: issues,
                                      indexDeleted: meta.index_deleted, itemDeleted: meta.item_deleted, usernames: Self.usernames(in: line),
-                                     loginOrigins: origins?.origins ?? [], loginOriginsBroken: origins?.broken ?? true))
+                                     loginOrigins: origins?.origins ?? [], loginOriginsBroken: origins?.broken ?? true,
+                                     sourceLocation: source?.location, websiteWritten: meta.vault_url != nil,
+                                     websiteConfirmed: (try? decoder.decode(Confirmed.self, from: line))?.confirmed ?? false))
             }
         }
         linkedAttachments = attachmentIndex.linked(to: entries)
@@ -211,7 +233,11 @@ struct VaultDocument {
         lines[id] = try VaultCodec.transform(3, lines[id], JSONEncoder().encode(change))
         if let origins = change.loginOrigins { entries[index].loginOrigins = origins }
         if let title = change.title { entries[index].title = title }
-        if let website = change.website { entries[index].website = website }
+        if let website = change.website {
+            entries[index].website = website
+            entries[index].websiteWritten = true
+            entries[index].websiteConfirmed = true
+        }
         if let deleted = change.deleted { entries[index].deleted = deleted; entries[index].undetermined = false }
         entries[index].usernames = Self.usernames(in: lines[id])
     }

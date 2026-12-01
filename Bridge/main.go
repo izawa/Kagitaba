@@ -358,6 +358,8 @@ func item(data, request []byte) ([]byte, error) {
 	}
 	if edit.Website != nil {
 		row["vault_url"], _ = json.Marshal(*edit.Website)
+		// 利用者がウェブサイトを書いた印。移行元の location と同じ値に戻した場合も、Chrome 拡張機能の照合に使う。
+		row["vault_url_confirmed"] = json.RawMessage("true")
 	}
 	if edit.Deleted != nil {
 		row["deleted"], _ = json.Marshal(*edit.Deleted)

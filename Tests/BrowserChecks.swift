@@ -43,8 +43,8 @@ extension RoundTrip {
             #"{"kind":"header","schema":2}"#,
             // 1：Kagitaba で作ったログイン。既定のポートとパスは無視する
             #"{"kind":"item","status":"recovered","id":"A","vault_title":"甲","vault_url":"https://Login.example.com:443/account","vault_category":"webforms.WebForm","details":\#(login("alice", "pw-a"))}"#,
-            // 2：移行した項目。vault_url がないので location で照合する
-            #"{"kind":"item","status":"recovered","id":"B","source_base64":"\#(source(#"{"typeName":"webforms.WebForm","title":"乙","location":"https://login.example.com/x"}"#))","details":\#(login("bob", "pw-b"))}"#,
+            // 2：移行した項目で、ウェブサイトを Kagitaba で書き直したもの（vault_url があるので照合する）
+            #"{"kind":"item","status":"recovered","id":"B","vault_url":"https://login.example.com/x","source_base64":"\#(source(#"{"typeName":"webforms.WebForm","title":"乙","location":"https://legacy.example.com/x"}"#))","details":\#(login("bob", "pw-b"))}"#,
             // 3：利用者が空にした vault_url
             #"{"kind":"item","status":"recovered","id":"C","vault_url":"","source_base64":"\#(source(#"{"typeName":"webforms.WebForm","location":"https://login.example.com"}"#))","details":\#(login("carol", "pw-c"))}"#,
             // 4：ゴミ箱
@@ -69,6 +69,12 @@ extension RoundTrip {
             #"{"kind":"item","status":"recovered","id":"M","vault_url":"https://login.example.com","vault_category":"webforms.WebForm","details":{"fields":[{"designation":"username","value":"m"},{"designation":"password","value":12345}]}}"#,
             // 14：別のオリジン
             #"{"kind":"item","status":"recovered","id":"N","vault_url":"https://www.example.com","vault_category":"webforms.WebForm","details":\#(login("nina", "pw-n"))}"#,
+            // 15：移行した項目で、ウェブサイトが移行元のデータの location だけにある。照合には使わず、加える先として勧める
+            #"{"kind":"item","status":"recovered","id":"O","source_base64":"\#(source(#"{"typeName":"webforms.WebForm","title":"丁","location":"https://login.example.com/y"}"#))","details":\#(login("olga", "pw-o"))}"#,
+            // 16：以前の版でほかの欄を編集し、location がそのまま vault_url に写った項目。確かめた証拠にならないので照合に使わない
+            #"{"kind":"item","status":"recovered","id":"P","vault_url":"https://login.example.com/w","source_base64":"\#(source(#"{"typeName":"webforms.WebForm","title":"戊","location":"https://login.example.com/w"}"#))","details":\#(login("paul", "pw-p"))}"#,
+            // 17：書いた印だけがあり vault_url がない。表示は location になるが、照合には使わない（加える先として勧める）
+            #"{"kind":"item","status":"recovered","id":"Q","vault_url_confirmed":true,"source_base64":"\#(source(#"{"typeName":"webforms.WebForm","title":"己","location":"https://login.example.com/q"}"#))","details":\#(login("quinn", "pw-q"))}"#,
             #"{"kind":"summary","summary":{}}"#,
         ]
         return Data(lines.joined(separator: "\n").utf8 + [10])
@@ -83,6 +89,30 @@ extension RoundTrip {
         require(doc.loginCredentials(1)! == ("alice", "pw-a") && doc.loginCredentials(9)! == ("ivy", "pw-i"), "ユーザー名とパスワード")
         require(doc.loginCandidates(for: LoginOrigin(request: "https://www.example.com")!).map(\.row) == [14], "別のオリジン")
         require(doc.loginCandidates(for: LoginOrigin(request: "https://none.example")!).isEmpty, "一致なし")
+        require(doc.unverifiedMatches(for: LoginOrigin(request: "https://login.example.com")!).map(\.row) == [15, 16, 17], "移行元のデータだけで一致する項目")
+        // ウェブサイトを変えない編集では確かめた扱いにせず、変えたときだけ照合に使う。
+        var edited = doc
+        try edited.change(15, .init(title: "丁（編集）"))
+        require(edited.unverifiedMatches(for: LoginOrigin(request: "https://login.example.com")!).map(\.row) == [15, 16, 17], "ウェブサイトを変えない編集で確かめた扱いにした")
+        // 利用者が移行元と同じ値をウェブサイトに書いても、書いた印があれば照合に使う。
+        var restored = doc
+        try restored.change(16, .init(website: "https://login.example.com/w"))
+        let restoredAgain = try VaultDocument(restored.serialized())
+        require(restoredAgain.loginCandidates(for: LoginOrigin(request: "https://login.example.com")!).map(\.row) == [1, 2, 9, 16], "書いた印のある項目を照合する")
+        try edited.change(15, .init(website: "https://login.example.com/z"))
+        require(edited.unverifiedMatches(for: LoginOrigin(request: "https://login.example.com")!).map(\.row) == [16, 17] &&
+                edited.loginCandidates(for: LoginOrigin(request: "https://login.example.com")!).map(\.row) == [1, 2, 9, 15], "ウェブサイトを書いた項目を照合する")
+        let reloaded = try VaultDocument(edited.serialized())
+        require(reloaded.loginCandidates(for: LoginOrigin(request: "https://login.example.com")!).map(\.row) == [1, 2, 9, 15], "書いたウェブサイトを読み直しても照合する")
+    }
+
+    /// 編集の下書きは、ウェブサイトを変えたときだけ書く。
+    @MainActor
+    static func checkDraftWebsite() {
+        let draft = Draft(row: 15, title: "丁", website: "https://login.example.com/y", details: "{}", rawMode: true)
+        require(draft.changes.website == nil, "変えていないウェブサイトを書いた")
+        draft.website = "https://login.example.com/z"
+        require(draft.changes.website == "https://login.example.com/z", "変えたウェブサイトを書かない")
     }
 
     @MainActor
@@ -395,7 +425,7 @@ extension RoundTrip {
         // 一致しなかったオリジンを項目に加える。要求は取り消しになり、秘密は渡らない。次の要求で候補になる。
         let unknown = FakeConnection()
         send(unknown, prepareFor("https://none.example"))
-        require(shown.last?.candidates.isEmpty == true && shown.last?.loadAddable().map(\.row) == [1, 2, 3, 9, 10, 14], "加える先として選べる項目（ウェブサイトは問わない）")
+        require(shown.last?.candidates.isEmpty == true && shown.last?.loadAddable().map(\.row) == [1, 2, 3, 9, 10, 14, 15, 16, 17], "加える先として選べる項目（ウェブサイトは問わない）")
         require(rawAnswers.last!(.addOrigin(row: 4, uuid: "D")) == false && unknown.last == "cancelled" && unknown.closed, "選べない行には加えない")
         require(session.document!.entries.allSatisfy { $0.loginOrigins.isEmpty } && !session.dirty, "選べない行では保管庫を変えない")
         let adding = FakeConnection()
@@ -412,6 +442,23 @@ extension RoundTrip {
         answers.last!(14)
         send(retry, take)
         require(retry.replies.last?.username == "nina", "加えたオリジンで入力する")
+        // 一致する項目があっても、移行元のデータで一致する確かめていない項目があれば、勧めて加えられるようにする。
+        let mixed = FakeConnection()
+        send(mixed, prepareFor("https://login.example.com"))
+        require(shown.last?.candidates.map(\.row) == [1, 2, 9] && shown.last?.suggested == [15, 16, 17], "候補と勧める項目")
+        require(shown.last?.loadAddable().map(\.row) == [15, 16, 17], "候補があるときは勧めた項目にだけ加えられる")
+        require(rawAnswers.last!(.addOrigin(row: 14, uuid: "N")) == false && mixed.last == "cancelled" && session.document!.entries.first { $0.id == 14 }?.loginOrigins == ["https://none.example"], "勧めていない項目に加えた")
+        send(mixed, prepareFor("https://login.example.com"))
+        require(rawAnswers.last!(.addOrigin(row: 15, uuid: "O")) && mixed.last == "cancelled", "候補があっても確かめていない項目に加える")
+        let confirmed = FakeConnection()
+        send(confirmed, prepareFor("https://login.example.com"))
+        require(shown.last?.candidates.map(\.row) == [1, 2, 9, 15] && shown.last?.suggested == [16, 17], "加えた項目が候補になる")
+        answers.last!(nil)
+        // 勧める項目がなく、一致する項目があるときは加えられない。
+        let matched = FakeConnection()
+        send(matched, prepareFor("https://www.example.com"))
+        require(shown.last?.suggested.isEmpty == true, "勧める項目がない")
+        require(rawAnswers.last!(.addOrigin(row: 1, uuid: "A")) == false && matched.last == "cancelled" && session.document!.entries.first { $0.id == 1 }?.loginOrigins.isEmpty == true, "一致する項目があるときに加えた")
         let expired = FakeConnection()
         send(expired, prepareFor("https://late.example"))
         clock = clock.advanced(by: BrowserApproval.askLimit)

@@ -176,7 +176,9 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         var rows = intro
         let cancel = button("キャンセル", #selector(cancelPressed), isDefault: true)
         guard !request.candidates.isEmpty else {
-            rows.append(label("このオリジンに一致する項目はありません。正規のログイン先だと確かめられたときは、既存の項目にこのオリジンを加えられます。"))
+            rows.append(label(request.suggested.isEmpty
+                ? "このオリジンに一致する項目はありません。正規のログイン先だと確かめられたときは、既存の項目にこのオリジンを加えられます。"
+                : "移行元のデータのウェブサイトがこのオリジンに一致する項目があります。移行元のウェブサイトは改ざんされていないことを確かめられないので、そのままでは入力しません。正規のログイン先だと確かめられたときは、「既存の項目に加える…」でその項目に加えてください。"))
             let adding = armedButton("既存の項目に加える…", #selector(showAdding))
             return layout(rows, buttons: [cancel, adding, button("オリジンをコピー", #selector(copyOrigin))], armable: [adding])
         }
@@ -194,7 +196,11 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
             rows += [label("入力する項目を選んでください。"), list]
         }
         let approve = armedButton("承認", #selector(approvePressed))
-        layout(rows, buttons: [cancel, approve], armable: [approve])
+        guard !request.suggested.isEmpty else { return layout(rows, buttons: [cancel, approve], armable: [approve]) }
+        // 同じサイトの移行した項目で、まだ確かめていないものがあれば、加えられるようにする。
+        rows.append(label("ほかに、移行元のデータのウェブサイトがこのオリジンに一致する項目があります。正規のログイン先だと確かめられたときは、「既存の項目に加える…」で加えられます。"))
+        let adding = armedButton("既存の項目に加える…", #selector(showAdding))
+        layout(rows, buttons: [cancel, approve, adding], armable: [approve, adding])
     }
 
     /// このオリジンを加える先の項目を選ぶ画面。
@@ -210,6 +216,8 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         (list.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
         list.widthAnchor.constraint(lessThanOrEqualToConstant: Self.width).isActive = true
         fill(list, filtered, placeholder: Self.choose)
+        // 移行元のデータで一致する項目が一つなら、それを選んでおく。
+        if request.suggested.count == 1, let index = filtered.firstIndex(where: { $0.row == request.suggested[0] }) { list.selectItem(withTag: index) }
         list.target = self
         list.action = #selector(targetChanged)
         target = list

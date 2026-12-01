@@ -29,6 +29,7 @@ import Darwin
         try checkItemTemplates()
         checkLoginOrigin()
         try checkLoginCandidates()
+        checkDraftWebsite()
         try checkLoginOrigins()
         try await checkBrowserApproval(at: root.appendingPathComponent("ブラウザ試験.age"), password: String(decoding: pass, as: UTF8.self))
         try checkFrames()

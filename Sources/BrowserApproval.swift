@@ -34,6 +34,8 @@ struct ApprovalRequest {
     /// 一致する項目がないとき、このオリジンを加える先として選べる項目を読む。利用者が「既存の項目に加える…」を押したときに呼ぶ
     /// （要求を受けた時点で全項目を読むと、一致する項目の有無が応答時間に表れるため）。
     var loadAddable: @MainActor () -> [LoginCandidate] = { [] }
+    /// 一致する項目がないとき、移行元のデータのウェブサイトがこのオリジンに一致する項目の行。加える先として勧める。
+    var suggested: [Int] = []
 }
 
 /// 承認の画面での利用者の操作。
@@ -65,6 +67,10 @@ final class BrowserApproval {
         /// 候補の行と、その項目の UUID。take のときに、同じ行に同じ項目があることを確かめ直す。
         let rows: [Int: String]
         var deadline: ContinuousClock.Instant
+        /// オリジンを既存の項目に加えられるか（一致する項目がないか、確かめていない項目を勧めたとき）。
+        var addable = false
+        /// 一致する項目があるときに加えられる、勧めた項目の行。nil なら加える先にできる項目のどれにでも加えられる。
+        var addOnly: Set<Int>? = nil
         var dismiss: (@MainActor () -> Void)? = nil
         /// 承認された行。承認を待つあいだは nil。
         var row: Int? = nil
@@ -158,18 +164,24 @@ final class BrowserApproval {
         guard hold == nil, let document = session.document else { return finish(connection, "busy", r) }
         // 一致する項目がなくても枠を取って画面を出し、利用者が閉じるか期限が来るまで応答しない。
         let candidates = document.loginCandidates(for: origin)
+        // 一致する項目の有無にかかわらず探す（有無が応答時間に表れないように）。
+        let suggestedItems = document.unverifiedMatches(for: origin)
+        let suggested = suggestedItems.map(\.row)
         let last = remembered[origin.text]
         let preselected = candidates.first { $0.row == last?.row && $0.uuid == last?.uuid }?.row
         issued &+= 1
         let id = issued
         hold = Hold(id: id, connection: connection, r: r, origin: origin, fields: fields, generation: session.vaultGeneration,
-                    rows: Dictionary(uniqueKeysWithValues: candidates.map { ($0.row, $0.uuid) }), deadline: deadline)
+                    rows: Dictionary(uniqueKeysWithValues: candidates.map { ($0.row, $0.uuid) }), deadline: deadline,
+                    addable: candidates.isEmpty || !suggested.isEmpty, addOnly: candidates.isEmpty ? nil : Set(suggested))
         after(deadline) { [weak self] in self?.expire(id) }
         var request = ApprovalRequest(origin: origin, candidates: candidates, fields: fields, preselected: preselected)
-        if candidates.isEmpty {
+        request.suggested = suggested
+        if hold?.addable == true {
             request.loadAddable = { [weak self] in
-                guard let self, self.hold?.id == id, self.session.vaultGeneration == self.hold?.generation else { return [] }
-                return self.session.document?.loginItemsForAdding() ?? []
+                guard let self, let current = self.hold, current.id == id, self.session.vaultGeneration == current.generation else { return [] }
+                // 一致する項目があるときは、勧めた項目だけ（要求を受けたときに読んだもの）。保管庫の世代が同じなので、そのまま使える。
+                return current.addOnly == nil ? self.session.document?.loginItemsForAdding() ?? [] : suggestedItems
             }
         }
         let dismiss = present(request) { [weak self] answer in self?.answer(id, answer) ?? false }
@@ -184,8 +196,13 @@ final class BrowserApproval {
         switch answer {
         case .approve(let chosen) where current.rows[chosen] != nil:
             row = chosen
-        case .addOrigin(let target, let uuid) where current.rows.isEmpty:
+        case .addOrigin(let target, let uuid) where current.addable && current.addOnly?.contains(target) != false:
             return addOrigin(current, target, uuid)
+        case .addOrigin:
+            // 加えられない要求か、勧めていない項目。取り消して、加えなかったことを画面に伝える。
+            hold = nil
+            finish(current.connection, "cancelled", current.r)
+            return false
         default:
             hold = nil
             finish(current.connection, "cancelled", current.r)

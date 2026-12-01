@@ -43,10 +43,20 @@ struct LoginCandidate: Equatable {
 }
 
 extension VaultDocument {
-    /// オリジンに一致し、ブラウザに渡せる項目。項目のウェブサイトか、項目に加えたログイン先のどれかと完全に一致するものに限る。
+    /// オリジンに一致し、ブラウザに渡せる項目。項目のウェブサイト（Kagitaba で書いたもの）か、項目に加えたログイン先のどれかと
+    /// 完全に一致するものに限る。移行元のデータのウェブサイトは、改ざんされていないことを確かめられないので使わない。
     func loginCandidates(for origin: LoginOrigin) -> [LoginCandidate] {
         loginItems { entry in
-            LoginOrigin(website: entry.website) == origin || entry.loginOrigins.contains { LoginOrigin(request: $0) == origin }
+            (entry.websiteVerified && LoginOrigin(website: entry.website) == origin) || entry.loginOrigins.contains { LoginOrigin(request: $0) == origin }
+        }
+    }
+
+    /// 確かめていないウェブサイト（移行元のデータのもの）がオリジンに一致し、まだ候補ではなく、加える先にできる項目の行。
+    /// 加える先として勧める。BrowserApproval は、一致する項目の有無にかかわらず毎回これを呼ぶ（応答時間に差を出さないため）。
+    func unverifiedMatches(for origin: LoginOrigin) -> [LoginCandidate] {
+        loginItems { entry in
+            !entry.websiteVerified && LoginOrigin(website: entry.website) == origin && !entry.loginOriginsBroken &&
+                entry.loginOrigins.count < Self.loginOriginLimit && !entry.loginOrigins.contains { LoginOrigin(request: $0) == origin }
         }
     }
 

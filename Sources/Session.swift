@@ -20,6 +20,8 @@ final class Draft: ObservableObject, Identifiable {
     /// Chrome 拡張機能の承認の画面で加えたログイン先。編集画面では削除だけができる。
     @Published private(set) var loginOrigins: [String]
     private let originalLoginOrigins: [String]
+    /// 編集を始めたときのウェブサイト。変えたときだけ書く（移行元のデータのウェブサイトを、ほかの欄の編集で確かめた扱いにしない）。
+    private let originalWebsite: String
 
     init(row: Int?, template: ItemTemplate? = nil, title: String, website: String, details: String, rawMode: Bool, loginOrigins: [String] = []) {
         self.row = row
@@ -27,6 +29,7 @@ final class Draft: ObservableObject, Identifiable {
         self.rawMode = rawMode
         self.title = title
         self.website = website
+        originalWebsite = website
         raw = details
         fields = VaultField.read(details)
         self.loginOrigins = loginOrigins
@@ -58,7 +61,8 @@ final class Draft: ObservableObject, Identifiable {
 
     /// 下書きを、保管庫に適用する変更にする。パスはすべて編集を始めた時点の details を指す。
     var changes: VaultDocument.Change {
-        if rawMode { return .init(title: title, website: website, details: raw, loginOrigins: changedLoginOrigins) }
+        let changedWebsite = Array(website.utf8) == Array(originalWebsite.utf8) ? nil : website
+        if rawMode { return .init(title: title, website: changedWebsite, details: raw, loginOrigins: changedLoginOrigins) }
         let existing = fields.filter { !$0.isNew }
         let added = fields.compactMap { field in field.newKey.map { (field, $0) } }.map { field, key in
             VaultDocument.FieldAdd(key: key, label: field.label.trimmingCharacters(in: .whitespacesAndNewlines), concealed: field.concealed, value: field.value)
@@ -66,7 +70,7 @@ final class Draft: ObservableObject, Identifiable {
         let renamed = existing.filter { $0.custom && $0.renamed }.map {
             VaultDocument.FieldRename(path: $0.objectPath, label: $0.label.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        return .init(fields: existing.filter(\.changed).map { .init(path: $0.path, value: $0.value) }, title: title, website: website,
+        return .init(fields: existing.filter(\.changed).map { .init(path: $0.path, value: $0.value) }, title: title, website: changedWebsite,
                      rename: renamed.isEmpty ? nil : renamed, remove: removed.isEmpty ? nil : removed, add: added.isEmpty ? nil : added,
                      loginOrigins: changedLoginOrigins)
     }
