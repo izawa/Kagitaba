@@ -208,22 +208,32 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         session.adoptClipboard()
     }
 
-    /// ⌘C・⌘X は、選択した文字列をコピーボタンと同じ方法（ほかの端末に渡さず、秘匿の型を付ける）で書き込む。
+    /// 「編集」メニューの ⌘C・⌘X。標準の copy:・cut: を送り、KagitabaApplication.sendAction を通す。
     @objc func copySelection(_ sender: Any?) { copyOrCut(cut: false, sender) }
     @objc func cutSelection(_ sender: Any?) { copyOrCut(cut: true, sender) }
 
     private func copyOrCut(cut: Bool, _ sender: Any?) {
-        // パスワード欄（NSSecureTextField）からのコピーは、macOS の既定どおり行わない。
-        if session.document != nil, let text = NSApp.keyWindow?.firstResponder as? NSTextView, !(text.delegate is NSSecureTextField) {
-            let selected = text.selectedRanges.map { (text.string as NSString).substring(with: $0.rangeValue) }.joined()
-            guard !selected.isEmpty, session.copy(selected) else { return }
-            seenClipboardChange = session.clipboardChangeCount
-            if cut { text.delete(sender) }
-        } else {
-            let before = session.clipboardChangeCount
-            NSApp.sendAction(NSSelectorFromString(cut ? "cut:" : "copy:"), to: nil, from: sender)
-            if session.clipboardChangeCount != before { adoptClipboardChange() }
-        }
+        let before = session.clipboardChangeCount
+        NSApp.sendAction(NSSelectorFromString(cut ? "cut:" : "copy:"), to: nil, from: sender)
+        if session.clipboardChangeCount != before { adoptClipboardChange() }
+    }
+
+    /// 標準のコピー・カット（右クリックのメニュー、「編集」メニュー、⌘C・⌘X）を、最初の書き込みから秘密として扱う。
+    /// 保管庫を開いているあいだ、受け手が文字列を選んだ NSTextView なら、コピーボタンと同じ方法（ほかの端末に渡さず、
+    /// 秘匿の型を付ける）で書き込み、true を返す。受け手が NSTextView でなければ（項目のタイトルなど秘密ではない文）
+    /// false を返して標準の処理に任せる（書き込まれたあとで adoptClipboardChange が消去の対象にする）。
+    /// パスワード欄（NSSecureTextField）は macOS の既定どおりコピーしない。読み取り専用の欄ではカットしない。
+    func secureCopy(cut: Bool, to target: Any?, from sender: Any?) -> Bool {
+        guard session.document != nil else { return false }
+        let action = NSSelectorFromString(cut ? "cut:" : "copy:")
+        guard let text = (target ?? NSApp.target(forAction: action, to: nil, from: sender)) as? NSTextView,
+              !(text.delegate is NSSecureTextField) else { return false }
+        guard !session.screenLocked, !cut || text.isEditable else { return true }   // 画面を隠しているあいだと、読み取り専用の欄のカットは何もしない
+        let selected = text.selectedRanges.map { (text.string as NSString).substring(with: $0.rangeValue) }.joined()
+        guard !selected.isEmpty, session.copy(selected) else { return true }
+        seenClipboardChange = session.clipboardChangeCount
+        if cut { text.delete(sender) }
+        return true
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -238,8 +248,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return session.canToggleTouchIDUnlock && session.preview == nil && session.draft == nil
         }
         if item.action == #selector(copySelection(_:)) || item.action == #selector(cutSelection(_:)) {
-            let standard = NSSelectorFromString(item.action == #selector(copySelection(_:)) ? "copy:" : "cut:")
-            return !session.screenLocked && NSApp.target(forAction: standard, to: nil, from: item) != nil
+            let cut = item.action == #selector(cutSelection(_:))
+            let target = NSApp.target(forAction: NSSelectorFromString(cut ? "cut:" : "copy:"), to: nil, from: item)
+            // 読み取り専用の欄（添付のプレビューなど）では、カットを選べない。
+            if cut, session.document != nil, let text = target as? NSTextView, !text.isEditable { return false }
+            return !session.screenLocked && target != nil
         }
         if session.screenLocked { return false }
         guard !session.busy, !session.changingPassphrase, !session.creatingVault, session.draft == nil else { return false }
@@ -291,10 +304,24 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
 @main struct Kagitaba {
     @MainActor static func main() {
-        let app = NSApplication.shared
+        let app = KagitabaApplication.shared as! KagitabaApplication
         let delegate = Application()
+        app.secureCopy = { [unowned delegate] in delegate.secureCopy(cut: $0, to: $1, from: $2) }
         app.setActivationPolicy(.regular)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+/// 送られる copy:・cut: を、送り先に届く前に Application に渡すアプリ。
+/// 右クリックのメニューの「コピー」も NSApp.sendAction を通るので、標準の処理が平文をクリップボードに書く前に秘密として扱える。
+final class KagitabaApplication: NSApplication {
+    /// copy:・cut: を受け取って処理したら true を返す。引数は、カットかどうか、送り先、送り元。
+    var secureCopy: ((Bool, Any?, Any?) -> Bool)?
+
+    override func sendAction(_ action: Selector, to target: Any?, from sender: Any?) -> Bool {
+        let copy = NSSelectorFromString("copy:"), cut = NSSelectorFromString("cut:")
+        if action == copy || action == cut, let secureCopy, secureCopy(action == cut, target, sender) { return true }
+        return super.sendAction(action, to: target, from: sender)
     }
 }

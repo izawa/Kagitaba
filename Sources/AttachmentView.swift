@@ -55,9 +55,9 @@ struct AttachmentPreviewView: View {
                         Image(decorative: image, scale: 1).resizable().scaledToFit()
                             .accessibilityLabel("添付のプレビュー")
                     case .text(let text):
-                        ScrollView { Text(verbatim: text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                        SelectableText(text: text, monospaced: false)
                     case .bytes(let dump):
-                        ScrollView([.horizontal, .vertical]) { Text(verbatim: dump).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
+                        SelectableText(text: dump, monospaced: true)
                     case .notice(let message):
                         Text(message).foregroundStyle(.secondary)
                     }
@@ -80,5 +80,37 @@ struct AttachmentPreviewView: View {
             let rendered = await renderer.page(pageNumber)
             if !Task.isCancelled { result = rendered }
         }
+    }
+}
+
+/// 選んでコピーできる読み取り専用の文。SwiftUI の選べる Text は NSTextView ではないので、
+/// 標準のコピーが平文をそのままクリップボードに書いてしまう。NSTextView なら、KagitabaApplication が
+/// コピーボタンと同じ方法（ほかの端末に渡さず、秘匿の型を付ける）で書き込む。monospaced では折り返さない。
+private struct SelectableText: NSViewRepresentable {
+    let text: String
+    let monospaced: Bool
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.drawsBackground = false
+        view.font = monospaced ? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular) : .systemFont(ofSize: NSFont.systemFontSize)
+        scroll.drawsBackground = false
+        if monospaced {
+            scroll.hasHorizontalScroller = true
+            view.isHorizontallyResizable = true
+            view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            view.textContainer?.widthTracksTextView = false
+            view.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        }
+        view.string = text
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        if let view = scroll.documentView as? NSTextView, view.string != text { view.string = text }
     }
 }

@@ -31,7 +31,8 @@ final class Clipboard {
 
     var changeCount: Int { pasteboard.changeCount }
 
-    /// Kagitaba の画面から標準の方法（右クリックのメニューなど）でコピーした内容も、同じ期限とロックで消す。
+    /// Kagitaba の画面から標準の方法でコピーした内容（コピー元の文字列を特定できなかったもの。項目のタイトルなど）も、
+    /// 同じ期限とロックで消し、秘匿の型を足す。秘密を表示する欄のコピーは、KagitabaApplication が最初から copy と同じ方法で書く。
     /// 呼び出し側は、Kagitaba の操作で書き込まれたことを changeCount で確かめてから呼ぶ。
     func adoptCurrentContents() {
         guard pasteboard.changeCount != copiedChange, pasteboard.types?.isEmpty == false else { return }
