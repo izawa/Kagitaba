@@ -307,6 +307,8 @@ private struct EntryView: View {
                             Divider()
                         }
                     }
+                    // 縦のスクロールバーが、右端のコピーのボタンに重ならないようにする。
+                    .padding(.trailing, 16)
                 }
             } else {
                 ScrollView {
