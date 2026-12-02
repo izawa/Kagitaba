@@ -44,6 +44,8 @@ enum ApprovalAnswer: Equatable {
     case approve(row: Int)
     /// 一致しなかったオリジンを、この行（UUID がそろうもの）の項目のログイン先に加える。今回の要求は取り消しになる。
     case addOrigin(row: Int, uuid: String)
+    /// このオリジンをウェブサイトにした新しいログイン項目の下書きを、Kagitaba で開く。今回の要求は取り消しになる。
+    case createItem
 }
 
 /// 承認の画面を出し、利用者の操作で done を呼ぶ。done は操作を受け付けたかを返す（オリジンを加えたかを画面に示すため）。
@@ -93,6 +95,8 @@ final class BrowserApproval {
     private let session: VaultSession
     private let present: ApprovalPresenter
     private let checkIdle: @MainActor () -> Void
+    /// Kagitaba を前に出し、メインのウインドウを前面にする。新しい項目の下書きを開いたときに呼ぶ。
+    private let bringForward: @MainActor () -> Void
     private let now: () -> ContinuousClock.Instant
     private let after: (ContinuousClock.Instant, @escaping @MainActor () -> Void) -> Void
     private var watch: AnyCancellable?
@@ -100,6 +104,7 @@ final class BrowserApproval {
     /// checkIdle は自動ロックの期限をその場で判定し、過ぎていればロックする。ブラウザからの着信は利用者の操作に数えない。
     /// 期限の判定（now）と期限のタイマー（after）は同じ時計の絶対時刻を使う。システムの時刻を変えても戻らない。
     init(session: VaultSession, present: @escaping ApprovalPresenter, checkIdle: @escaping @MainActor () -> Void,
+         bringForward: @escaping @MainActor () -> Void = {},
          now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
          after: @escaping (ContinuousClock.Instant, @escaping @MainActor () -> Void) -> Void = { deadline, action in
              Task { @MainActor in
@@ -108,6 +113,7 @@ final class BrowserApproval {
              }
          }) {
         self.session = session
+        self.bringForward = bringForward
         self.present = present
         self.checkIdle = checkIdle
         self.now = now
@@ -198,6 +204,8 @@ final class BrowserApproval {
             row = chosen
         case .addOrigin(let target, let uuid) where current.addable && current.addOnly?.contains(target) != false:
             return addOrigin(current, target, uuid)
+        case .createItem:
+            return createItem(current)
         case .addOrigin:
             // 加えられない要求か、勧めていない項目。取り消して、加えなかったことを画面に伝える。
             hold = nil
@@ -232,6 +240,23 @@ final class BrowserApproval {
         lingering?()
         lingering = current.dismiss
         return added
+    }
+
+    /// このオリジンをウェブサイトにした新しいログイン項目の下書きを開く。今回の要求は、開く前に取り消して接続を閉じる。
+    /// 秘密は、利用者が下書きを適用し、もう一度呼び出して承認したときに初めて渡す（保存は、項目を残すためのもの）。
+    /// 下書きを開けたかどうかを返す。開けたら Kagitaba を前に出す。
+    private func createItem(_ current: Hold) -> Bool {
+        hold = nil
+        finish(current.connection, "cancelled", current.r)
+        // 自動ロックの判定でロックしても今回の画面が残らないよう、判定の前に控える。前の結果の画面は閉じる。
+        lingering?()
+        lingering = current.dismiss
+        checkIdle()
+        guard session.vaultGeneration == current.generation, session.startNewLogin(for: current.origin) else { return false }
+        // 開けたら画面は閉じるので、控えを手放す（閉じられなかった画面だけを、ロックなどで閉じる）。
+        lingering = nil
+        bringForward()
+        return true
     }
 
     private func expire(_ id: UInt64) {

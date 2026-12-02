@@ -15,7 +15,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Chrome 拡張機能との連携を入れているか。既定は切る。
     static let browserLinkKey = "ChromeExtensionLinkEnabled"
     private lazy var approval = BrowserApproval(session: session, present: ApprovalPanel.present,
-                                                checkIdle: { [weak self] in _ = self?.lockIfIdle() })
+                                                checkIdle: { [weak self] in _ = self?.lockIfIdle() },
+                                                bringForward: { [weak self] in
+                                                    NSApp.activate(ignoringOtherApps: true)
+                                                    if self?.window.isMiniaturized == true { self?.window.deminiaturize(nil) }
+                                                    self?.window.makeKeyAndOrderFront(nil)
+                                                })
     private lazy var browserLink = BrowserLink(approval: approval)
 
     func applicationDidFinishLaunching(_ notification: Notification) {

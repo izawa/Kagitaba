@@ -177,10 +177,11 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         let cancel = button("キャンセル", #selector(cancelPressed), isDefault: true)
         guard !request.candidates.isEmpty else {
             rows.append(label(request.suggested.isEmpty
-                ? "このオリジンに一致する項目はありません。正規のログイン先だと確かめられたときは、既存の項目にこのオリジンを加えられます。"
+                ? "このオリジンに一致する項目はありません。正規のログイン先だと確かめられたときは、既存の項目にこのオリジンを加えるか、このオリジンをウェブサイトにした新しい項目を作れます。"
                 : "移行元のデータのウェブサイトがこのオリジンに一致する項目があります。移行元のウェブサイトは改ざんされていないことを確かめられないので、そのままでは入力しません。正規のログイン先だと確かめられたときは、「既存の項目に加える…」でその項目に加えてください。"))
             let adding = armedButton("既存の項目に加える…", #selector(showAdding))
-            return layout(rows, buttons: [cancel, adding, button("オリジンをコピー", #selector(copyOrigin))], armable: [adding])
+            let creating = armedButton("新しい項目を作る…", #selector(createPressed))
+            return layout(rows, buttons: [cancel, adding, creating, button("オリジンをコピー", #selector(copyOrigin))], armable: [adding, creating])
         }
         switch request.fields {
         case .both: break
@@ -196,11 +197,13 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
             rows += [label("入力する項目を選んでください。"), list]
         }
         let approve = armedButton("承認", #selector(approvePressed))
-        guard !request.suggested.isEmpty else { return layout(rows, buttons: [cancel, approve], armable: [approve]) }
+        // 同じサイトで別のアカウントを作ったときのために、候補があっても新しい項目を作れるようにする。
+        let creating = armedButton("新しい項目を作る…", #selector(createPressed))
+        guard !request.suggested.isEmpty else { return layout(rows, buttons: [cancel, approve, creating], armable: [approve, creating]) }
         // 同じサイトの移行した項目で、まだ確かめていないものがあれば、加えられるようにする。
         rows.append(label("ほかに、移行元のデータのウェブサイトがこのオリジンに一致する項目があります。正規のログイン先だと確かめられたときは、「既存の項目に加える…」で加えられます。"))
         let adding = armedButton("既存の項目に加える…", #selector(showAdding))
-        layout(rows, buttons: [cancel, approve, adding], armable: [approve, adding])
+        layout(rows, buttons: [cancel, approve, adding, creating], armable: [approve, adding, creating])
     }
 
     /// このオリジンを加える先の項目を選ぶ画面。
@@ -319,6 +322,22 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         targetDetail = nil
         addButton = nil
         showResult(added, item)
+    }
+
+    /// このオリジンをウェブサイトにした新しい項目の下書きを、Kagitaba で開く。要求は取り消しになる。
+    /// 開けたら Chrome に前面を返さずに閉じ（Kagitaba が前に出る）、開けなければ理由を示す。
+    @objc private func createPressed() {
+        guard armed, let callback = done else { return }
+        done = nil
+        let created = callback(.createItem)
+        // ロックなどで、すでに閉じていれば何もしない。
+        guard Self.shown.contains(where: { $0 === self }) else { return }
+        if created {
+            close(returningFocus: false)
+        } else {
+            layout([label("新しい項目を作れませんでした。Kagitaba で保管庫を開き、編集画面などを閉じてから、もう一度試してください。")],
+                   buttons: [button("閉じる", #selector(closePressed), isDefault: true)])
+        }
     }
 
     /// オリジンは秘密ではないので、通常のコピーで書き込む。

@@ -141,6 +141,7 @@ extension RoundTrip {
         var dismissed = 0
         var idleChecks = 0
         var lockWhenChecked = false
+        var broughtForward = 0
         let approval = BrowserApproval(session: session, present: { request, done in
             shown.append(request)
             rawAnswers.append(done)
@@ -149,7 +150,7 @@ extension RoundTrip {
         }, checkIdle: {
             idleChecks += 1
             if lockWhenChecked { session.lock() }
-        }, now: { clock }, after: { _, action in timers.append(action) })
+        }, bringForward: { broughtForward += 1 }, now: { clock }, after: { _, action in timers.append(action) })
         func send(_ connection: FakeConnection, _ json: String) { approval.receive(Data(json.utf8), from: connection) }
         let r = "0123456789abcdef-_RQ"
         func prepareFor(_ origin: String, _ fields: String = "both") -> String {
@@ -455,6 +456,35 @@ extension RoundTrip {
         require(shown.last?.candidates.map(\.row) == [1, 2, 9, 15] && shown.last?.suggested == [16, 17], "加えた項目が候補になる")
         answers.last!(nil)
         // 勧める項目がなく、一致する項目があるときは加えられない。
+        // このオリジンをウェブサイトにした新しい項目の下書きを開く。要求は取り消しになり、秘密は渡らない。保管庫は適用するまで変わらない。
+        let creating = FakeConnection()
+        send(creating, prepareFor("https://new.example:8443"))
+        let entriesBefore = session.document!.entries.count
+        let dismissedBefore = dismissed
+        let createAnswer = rawAnswers.last!
+        require(createAnswer(.createItem) && creating.replies == [BrowserReply(status: "cancelled", r: r)] && creating.closed, "新しい項目の下書きを開く")
+        require(session.draft?.row == nil && session.draft?.title == "new.example" && session.draft?.website == "https://new.example:8443" &&
+                broughtForward == 1 && session.document!.entries.count == entriesBefore, "下書きの中身と前に出すこと")
+        require(dismissed == dismissedBefore + 1, "前の結果の画面を閉じる")
+        require(createAnswer(.createItem) == false && broughtForward == 1, "二度目の答えで下書きを開き直した")
+        // 下書きを開いているあいだは、新しい要求が来ても作らない。
+        let whileDrafting = FakeConnection()
+        send(whileDrafting, prepareFor("https://new.example:8443"))
+        require(whileDrafting.last == "busy" && whileDrafting.closed, "下書きのあいだの要求")
+        // ユーザー名とパスワードを入れて適用すると、そのオリジンの候補になる。
+        let newDraft = session.draft!
+        // ログインの雛形は、ユーザー名、パスワードの順に欄が並ぶ。
+        newDraft.fields[0].value = "nora"
+        newDraft.fields[1].value = "pw-new"
+        try session.apply(newDraft, newDraft.changes)
+        require(session.document!.loginCandidates(for: LoginOrigin(request: "https://new.example:8443")!).map(\.username) == ["nora"], "作った項目が候補になる")
+        // 保管庫を開いていても、画面を隠しているときは作らない。
+        let whileHidden = FakeConnection()
+        send(whileHidden, prepareFor("https://new.example:8443"))
+        let hiddenAnswer = rawAnswers.last!
+        session.requestAutoLock()
+        require(hiddenAnswer(.createItem) == false && session.draft == nil && broughtForward == 1, "隠した画面のときに作った")
+        session.resume(password)
         let matched = FakeConnection()
         send(matched, prepareFor("https://www.example.com"))
         require(shown.last?.suggested.isEmpty == true, "勧める項目がない")

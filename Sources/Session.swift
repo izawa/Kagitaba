@@ -424,6 +424,18 @@ final class VaultSession: ObservableObject {
         self.draft = nil
     }
 
+    /// Chrome 拡張機能の承認の画面から、そのオリジンをウェブサイトにした新しいログイン項目の下書きを開く。開いたかどうかを返す。
+    /// ウェブサイトは下書きを作ったあとで入れる（編集を始めた時点の値は空）ので、適用すると vault_url と vault_url_confirmed を書き、
+    /// Chrome 拡張機能の照合に使われる。保管庫は、利用者が下書きを適用するまで変わらない。
+    func startNewLogin(for origin: LoginOrigin) -> Bool {
+        guard readiness == .ready else { return false }
+        startEdit(new: .login)
+        guard let draft, draft.row == nil else { return false }
+        draft.title = origin.host
+        draft.website = origin.text
+        return true
+    }
+
     /// Chrome 拡張機能の承認の画面から、一致しなかったオリジンを項目のログイン先に加える。次の保存で確定する。
     /// 本体が秘密を渡せる状態で、行と UUID がそろうときだけ加え、加えたかどうかを返す。
     func addLoginOrigin(_ origin: LoginOrigin, row: Int, uuid: String) -> Bool {
