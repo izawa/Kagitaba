@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kagitaba — a password vault for your Mac</title>
+<meta name="description" content="Kagitaba is a password vault for the Mac. Your vault is a single encrypted file that you keep on your Mac. Coming soon.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="ja" href="https://kagitaba.izawa.org/">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner wide">
+    <h1 class="mark horizontal">Kagitaba</h1>
+    <div>
+      <p class="name"><img src="/icon.svg" alt="" width="52" height="52"><span><span lang="ja">鍵束</span>, a ring of keys</span></p>
+      <p class="lead">A password vault for your Mac. Your vault is a single encrypted file that you keep on your Mac.</p>
+      <p>No cloud account. Kagitaba does not connect to the internet. Your passwords, notes and attachments are kept encrypted in your vault and its backups, in the place you choose.</p>
+      <p class="status"><strong>Coming soon.</strong> Free and open source, for Apple silicon Macs running macOS 14 or later.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="columns wide">
+  <div class="content">
+    <h2>What Kagitaba does</h2>
+    <dl class="features">
+      <dt>Keeps your vault with you</dt>
+      <dd>Your vault is one file encrypted in the age format. To use it on another Mac, move the file however you like. Each time you save over it, the previous version is kept as a backup.</dd>
+      <dt>Moves you off an old 1Password vault</dt>
+      <dd>The bundled import tool reads an old 1Password vault (.agilekeychain) so you can move it over. You can also start with an empty vault.</dd>
+      <dt>Opens with Touch ID</dt>
+      <dd>On a Mac you enroll, Touch ID opens the vault. So that you don't forget your passphrase, two weeks after you last confirmed the passphrase used for the enrollment, Kagitaba asks you to open the vault with it, then asks whether to renew the enrollment. It asks the same way if a change to the Mac's fingerprints makes the enrollment unusable.</dd>
+      <dt>Fills Chrome login forms</dt>
+      <dd>Click the extension's button and approve one item in Kagitaba, and it fills the login form on the HTTPS page you're viewing. Every secret it hands over needs your approval.</dd>
+      <dt>Locks when you step away</dt>
+      <dd>Kagitaba locks after five minutes without use, on sleep and display sleep, when the screen locks, and when you switch users. With unsaved edits, it hides the screen and keeps your work. Values copied with the copy button are cleared from the clipboard after 30 seconds and on lock.</dd>
+    </dl>
+  </div>
+  </div>
+</main>
+
+<footer>
+  <div class="inner">
+    <p><a href="/privacy/#en">Privacy policy</a></p>
+    <p>The source code will be on GitHub from launch day.</p>
+    <p>Contact: <a href="mailto:izawa@izawa.org">izawa@izawa.org</a></p>
+    <p><a href="/" hreflang="ja" lang="ja">日本語</a></p>
+  </div>
+</footer>
+</body>
+</html>

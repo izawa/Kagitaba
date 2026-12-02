@@ -1,0 +1,167 @@
+/* Kagitaba のティザーサイト。色はアプリのアイコン（藍の地に真鍮の鍵）から取る。 */
+:root {
+  --indigo: #1c2147;
+  --indigo-deep: #141836;
+  --brass: #b08d3c;
+  --brass-light: #d9b866;
+  --paper: #f3f4f7;
+  --ink: #1c2147;
+  --slate: #5a5f78;
+  --rule: #d9dce6;
+  --link: #2f3a8f;
+  --measure: 38rem;
+  /* 「鍵束」の列の幅と、文章との間。本文も同じ列にそろえる。 */
+  --mark-col: clamp(5rem, 16vw, 11rem);
+  --col-gap: clamp(1.5rem, 6vw, 5rem);
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #12152b;
+    --ink: #e9ebf2;
+    --slate: #a3a8bf;
+    --rule: #2c3152;
+    --link: #c9b06a;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  /* 外部の書体は読み込まない（サイトを開いた人の情報を、ほかのサーバーに渡さないため）。 */
+  font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif;
+  font-size: 1.0625rem;
+  line-height: 1.85;
+  font-feature-settings: "palt" 0;
+}
+
+a { color: var(--link); text-underline-offset: 0.2em; }
+a:focus-visible { outline: 2px solid var(--brass); outline-offset: 3px; border-radius: 2px; }
+
+/* 最初の画面。藍の地に、縦書きの「鍵束」（英語のページでは横書きの Kagitaba）を大きく置く。 */
+.hero {
+  background: var(--indigo);
+  color: #eef0f7;
+  padding: clamp(2.5rem, 7vw, 5.5rem) 1.25rem;
+}
+.hero-inner, .columns {
+  max-width: 64rem;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: var(--mark-col) minmax(0, var(--measure));
+  gap: var(--col-gap);
+  align-items: start;
+  justify-content: start;
+}
+.columns > .content { grid-column: 2; }
+.columns.wide > .content { grid-column: 1; }
+.mark {
+  margin: 0;
+  writing-mode: vertical-rl;
+  font-weight: 900;
+  font-size: clamp(5rem, 16vw, 11rem);
+  line-height: 1;
+  letter-spacing: 0.08em;
+  color: var(--brass-light);
+}
+.mark.horizontal {
+  writing-mode: horizontal-tb;
+  font-size: clamp(3.25rem, 10vw, 6.5rem);
+  letter-spacing: -0.01em;
+  grid-column: 1 / -1;
+}
+.hero-inner.wide, .columns.wide { grid-template-columns: minmax(0, var(--measure)); }
+.hero .name {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin: 0 0 1.75rem;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #c8cbe0;
+}
+.hero .name img { width: 3.25rem; height: 3.25rem; }
+.lead {
+  margin: 0 0 1.5rem;
+  font-size: clamp(1.45rem, 3.4vw, 2.05rem);
+  line-height: 1.5;
+  font-weight: 700;
+  color: #ffffff;
+}
+.hero p { margin: 0 0 1rem; color: #d3d6e8; }
+.status {
+  margin-top: 2rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid rgba(217, 184, 102, 0.45);
+  color: #eef0f7;
+}
+.status strong { color: var(--brass-light); }
+
+/* 本文。左揃えの一段組み。 */
+main, .page {
+  padding: clamp(2.5rem, 6vw, 4.5rem) 1.25rem;
+}
+.page { max-width: 64rem; margin: 0 auto; }
+.content { max-width: var(--measure); }
+h2 {
+  margin: 0 0 1.5rem;
+  font-size: 1.5rem;
+  line-height: 1.4;
+  font-weight: 700;
+}
+h3 { margin: 2rem 0 0.5rem; font-size: 1.1rem; font-weight: 700; }
+.features { margin: 0; }
+.features dt {
+  margin-top: 1.75rem;
+  font-weight: 700;
+  font-size: 1.125rem;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--brass);
+}
+.features dt:first-child { margin-top: 0; }
+.features dd { margin: 0.35rem 0 0; padding-left: calc(0.9rem + 3px); color: var(--slate); }
+
+.page h1 { margin: 0 0 0.5rem; font-size: 2rem; line-height: 1.3; font-weight: 900; }
+.page .meta { margin: 0 0 2.5rem; color: var(--slate); }
+.page p, .page li { color: var(--ink); }
+.page ul { padding-left: 1.25rem; }
+.page section + section { margin-top: 4rem; padding-top: 2.5rem; border-top: 1px solid var(--rule); }
+
+footer {
+  border-top: 1px solid var(--rule);
+  color: var(--slate);
+  font-size: 0.95rem;
+}
+footer .inner {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 3rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+}
+footer p { margin: 0; }
+
+.topbar {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1rem 1.25rem 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.95rem;
+}
+.topbar .home { display: flex; align-items: center; gap: 0.6rem; font-weight: 700; color: var(--ink); text-decoration: none; }
+.topbar .home img { width: 2rem; height: 2rem; }
+
+@media (max-width: 40rem) {
+  .hero-inner, .columns { grid-template-columns: minmax(0, 1fr); }
+  .columns > .content { grid-column: 1; }
+  .mark { writing-mode: horizontal-tb; font-size: clamp(4rem, 22vw, 6rem); letter-spacing: 0.04em; }
+}

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kagitaba（鍵束）— Mac のためのパスワード保管庫</title>
+<meta name="description" content="Kagitaba は、Mac のためのパスワード保管庫です。保管庫は、あなたの Mac に置く一つの暗号化されたファイルです。近日公開。">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="https://kagitaba.izawa.org/en/">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <h1 class="mark" aria-label="Kagitaba（鍵束）">鍵束</h1>
+    <div>
+      <p class="name"><img src="/icon.svg" alt="" width="52" height="52">Kagitaba</p>
+      <p class="lead">Mac のためのパスワード保管庫。保管庫は、あなたの Mac に置く一つの暗号化されたファイルです。</p>
+      <p>クラウドのアカウントは要りません。Kagitaba はインターネットに接続しません。パスワードもメモも添付も、あなたが選んだ場所の保管庫とそのバックアップに、暗号化して置きます。</p>
+      <p class="status"><strong>近日公開。</strong>Apple シリコンの Mac（macOS 14 以降）向けに、オープンソースで無償で配布します。</p>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="columns">
+  <div class="content">
+    <h2>Kagitaba でできること</h2>
+    <dl class="features">
+      <dt>手元に置く</dt>
+      <dd>保管庫は age 形式で暗号化した一つのファイルです。ほかの Mac で使いたいときは、好きな方法でファイルを運べます。上書きで保存するたびに、前の版をバックアップとして残します。</dd>
+      <dt>1Password の古い保管庫から移る</dt>
+      <dd>古い 1Password の保管庫（.agilekeychain）を、付属の取り込みコマンドで読み出して移せます。もちろん、空の保管庫から始めることもできます。</dd>
+      <dt>Touch ID で開く</dt>
+      <dd>登録した Mac では、Touch ID で保管庫を開けます。パスフレーズを忘れないよう、登録に使ったパスフレーズの入力から2週間たつとパスフレーズで開くよう求め、開いたあとで登録を更新するかを確かめます。指紋の登録が変わって登録を使えなくなったときも、同じように確かめます。</dd>
+      <dt>Chrome のログインフォームに入力する</dt>
+      <dd>拡張機能のボタンを押し、Kagitaba で承認した一件だけを、表示中の HTTPS のページのログインフォームに入力します。秘密を渡すたびに、承認を求めます。</dd>
+      <dt>離れたら閉じる</dt>
+      <dd>Kagitaba を5分間操作しなかったとき、スリープ、画面のスリープ、画面ロック、ユーザーの切り替えで、自動でロックします。未保存の編集があるときは、画面だけを隠して続きを守ります。値の横のボタンでコピーした値は、30秒後とロックのときにクリップボードから消えます。</dd>
+    </dl>
+  </div>
+  </div>
+</main>
+
+<footer>
+  <div class="inner">
+    <p><a href="/privacy/">プライバシーポリシー</a></p>
+    <p>ソースコードは、公開の日から GitHub で読めます。</p>
+    <p>連絡先：<a href="mailto:izawa@izawa.org">izawa@izawa.org</a></p>
+    <p><a href="/en/" hreflang="en" lang="en">English</a></p>
+  </div>
+</footer>
+</body>
+</html>

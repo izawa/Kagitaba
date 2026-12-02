@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>プライバシーポリシー / Privacy policy — Kagitaba</title>
+<meta name="description" content="Kagitaba（Mac のアプリと Chrome 拡張機能）のプライバシーポリシー。Privacy policy for Kagitaba (the Mac app and the Chrome extension).">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<nav class="topbar" aria-label="サイト / Site">
+  <a class="home" href="/"><img src="/icon.svg" alt="" width="32" height="32">Kagitaba</a>
+  <a href="#en" lang="en">English</a>
+</nav>
+
+<div class="page">
+  <section class="content" id="ja">
+    <h1>プライバシーポリシー</h1>
+    <p class="meta">対象：Kagitaba（Mac のアプリ）と、Kagitaba の Chrome 拡張機能。改定日：2026年12月2日</p>
+
+    <p>Kagitaba のアプリと拡張機能は、開発者や第三者のサーバーに情報を送りません。アクセス解析、広告、遠隔から読み込むプログラムもありません。扱う情報は、すべてあなたの Mac の中で処理します。このページでは、何を読み、何をどこに置き、何を誰に渡すかを説明します。</p>
+
+    <h2>Mac のアプリ</h2>
+    <p>アプリはインターネットに接続しません。アプリが Mac に置くものは次のとおりです。</p>
+    <ul>
+      <li><strong>保管庫</strong>：パスワード、メモ、添付などは、あなたが選んだ場所の一つのファイルに、パスフレーズで暗号化して置きます。保管庫を運んだり同期したりするのは、あなたが選んだ方法です。</li>
+      <li><strong>バックアップと保存用のファイル</strong>：上書きで保存するたびに、前の版を暗号化したまま、保管庫と同じフォルダの「<保管庫の名前>.backups」に直近10世代まで残します（古い世代を消しきれなかったときは、それより多く残ることがあります）。古いパスフレーズで開ける版や、削除した項目を含む版も残ります。パスフレーズの変更のときに古いバックアップの削除を選ぶと、前の版を残さず、古い世代も消します。保存の途中では、保管庫と同じフォルダとバックアップのフォルダに暗号化した一時ファイルを作ります（強制終了などで残ったものは、次の保存のときに消します）。同じフォルダで Kagitaba の保存が重ならないよう、どちらのフォルダにもロックファイル「.kagitaba.lock」を置きます。復号した内容をファイルに書き出すことはありません。</li>
+      <li><strong>Touch ID の登録</strong>：Touch ID で開く設定をした保管庫について、その Mac のキーチェーンに、Secure Enclave の鍵で包んだパスフレーズ、その鍵の参照、包むのに使った一時の公開鍵、保管庫の場所、登録に使ったパスフレーズを入力して確かめた日時を置きます。登録はその Mac の中だけで使います。</li>
+      <li><strong>設定</strong>：Chrome 拡張機能と連携するかどうかを、アプリの設定として保存します。</li>
+      <li><strong>Chrome 拡張機能との連携のためのファイル</strong>：連携を入れると、Chrome がアプリの中継役を見つけるための登録ファイル（中継役の場所と、連携を許す拡張機能）を Chrome の設定のフォルダに書きます。連携を切ると消します。アプリと中継役は、「~/Library/Application Support/Kagitaba」の接続口（browser.sock）を使い、同じ Mac の中だけで通信します。同じ場所の browser.lock は、アプリが二重に待ち受けないためのファイルで、連携を切っても残ります。</li>
+      <li><strong>承認の画面</strong>：拡張機能からオリジンを受け取ると、アプリは保管庫からそのオリジンに一致する項目を探し、承認の画面に出します。一致する項目がないときなどに「既存の項目に加える」を選ぶと、そのオリジンを項目のログイン先として保管庫に加えます（保存すると、保管庫のファイルに残ります）。</li>
+      <li><strong>メモリだけに置くもの</strong>：開いている保管庫とパスフレーズは、ロックするまでメモリに置きます。未保存の編集があるときの自動ロックは画面を隠すだけで、保管庫とパスフレーズはメモリに残ります。拡張機能で前回値を渡した項目も、ページのオリジンごとにメモリだけに覚え、項目を変えたとき、保管庫を切り替えたとき、画面を隠したとき、ロックしたとき、連携を切ったときに忘れます。</li>
+      <li><strong>クリップボード</strong>：値の横のボタンなどで Kagitaba がコピーした秘密の値は、ほかの端末に渡すユニバーサルクリップボードの対象にせず、30秒後とロックのときに消します（そのあとに別の内容をコピーしていれば、それは消しません）。保管庫を開いているあいだに Kagitaba の画面から標準のコピーで写したもの（項目のタイトルなど）も、30秒後とロックのときに消します。承認の画面の「オリジンをコピー」は、通常のコピーです。</li>
+    </ul>
+
+    <h2>Chrome 拡張機能</h2>
+    <p>拡張機能は、Kagitaba の保管庫のログインの情報を、表示中のページのログインフォームに入力するためのものです。動くのは、あなたがツールバーのボタン（またはショートカット）を押したときだけです。</p>
+    <h3>読むもの</h3>
+    <ul>
+      <li>ボタンを押したタブの URL と、そのページのログインフォームの形（欄の種類と並び、autocomplete の指定、表示されているか、フォームの送信先と方式）。入力できるフォームかどうかを判断し、アプリで候補を探して承認を求めるためだけに使います。対象は、HTTPS のページの最上位にある、同じオリジンに送信するログインフォームです。</li>
+      <li>入力したあと、正しく入ったかを確かめるため、入力した欄の値を読み返します。</li>
+      <li>ページの本文、閲覧の履歴、ほかのタブの内容や URL は読みません。操作のあいだは、タブを切り替えたかどうかだけを見て、切り替えたらその操作を取り消します。</li>
+    </ul>
+    <h3>アプリに渡すもの</h3>
+    <ul>
+      <li>ページのオリジン（https:// とホスト名とポート。URL のパスやクエリは含みません）、入力する欄の種類（ユーザー名、パスワード、または両方）、操作ごとの乱数。アプリはこれをもとに、承認の画面を出します。</li>
+    </ul>
+    <h3>アプリから受け取り、ページに入れるもの</h3>
+    <ul>
+      <li>あなたがアプリで承認したときに限り、選んだ一件の、その画面に必要な値（ユーザー名、パスワード、または両方）を、同じ Mac のアプリから受け取り、そのページのフォームに入力します。</li>
+      <li>拡張機能はフォームを送信しません。ただし、入力したことをページに知らせるため、ページのスクリプトは入力した値を読めますし、ページが自分で送信することもあります。これは、あなたがフォームに手で入力した場合と同じです。承認するのは、入力してよいページだと確かめてからにしてください。</li>
+    </ul>
+    <h3>保存しないもの、送らないもの</h3>
+    <ul>
+      <li>拡張機能は、受け取ったユーザー名とパスワードも、読んだページの情報も保存しません。値は、あなたが承認した入力先のページに入力し、それ以外の第三者（開発者を含む）には送りません。</li>
+    </ul>
+    <h3>拡張機能が使う権限</h3>
+    <ul>
+      <li><strong>activeTab</strong>：ボタンを押したタブにだけ、フォームを調べて入力するためのスクリプトを入れます。すべてのサイトへのアクセスは求めません。</li>
+      <li><strong>scripting</strong>：そのタブのページに、フォームを調べるスクリプトと入力するスクリプトを入れます。</li>
+      <li><strong>nativeMessaging</strong>：同じ Mac の Kagitaba のアプリと通信し、承認と値の受け渡しをします。インターネット上のサーバーとは通信しません。</li>
+    </ul>
+    <h3>Chrome ウェブストアの利用者データのポリシーへの準拠</h3>
+    <p>Kagitaba の拡張機能が扱う利用者データの使い方は、Chrome ウェブストアの利用者データのポリシー（限定使用の要件を含む）に従います。データは上に書いた目的（承認した項目をログインフォームに入力すること）にだけ使い、販売せず、広告や信用の判断などほかの目的に使わず、あなたが承認した入力先のページ以外の第三者に渡しません。</p>
+
+    <h2>このサイト</h2>
+    <p>このサイト（kagitaba.izawa.org）は GitHub Pages で配信しています。サイト自身はアクセス解析や Cookie を使いませんが、配信のために GitHub がアクセスの記録を扱います。</p>
+
+    <h2>このポリシーの変更</h2>
+    <p>扱う情報が変わるときは、このページを改定し、改定日を更新します。</p>
+
+    <h2>問い合わせ</h2>
+    <p>このポリシーについての質問は、<a href="mailto:izawa@izawa.org">izawa@izawa.org</a> にお送りください。ソースコードの公開後は、GitHub のリポジトリの Issue でも受け付けます。セキュリティの問題は、公開の Issue に書かず、リポジトリの Security タブの非公開の報告か、メールでお知らせください。</p>
+  </section>
+
+  <section class="content" id="en" lang="en">
+    <h1>Privacy policy</h1>
+    <p class="meta">Applies to: Kagitaba (the Mac app) and the Kagitaba Chrome extension. Last updated: December 2, 2026</p>
+
+    <p>The Kagitaba app and extension do not send information to the developer or to any third-party server. There is no analytics, no advertising and no remotely loaded code. Everything they handle is processed on your Mac. This page explains what they read, what they keep and where, and what they hand to whom.</p>
+
+    <h2>The Mac app</h2>
+    <p>The app does not connect to the internet. It keeps the following on your Mac.</p>
+    <ul>
+      <li><strong>Your vault</strong>: passwords, notes, attachments and so on are kept in a single file in a location you choose, encrypted with your passphrase. Moving or syncing the vault is up to you and the method you choose.</li>
+      <li><strong>Backups and save files</strong>: each time you save over a vault, the previous version is kept, still encrypted, in "&lt;vault name&gt;.backups" next to the vault, up to the ten most recent (more can remain if old ones could not be removed). These can include versions that open with an old passphrase or contain items you have deleted. If you choose to remove old backups when changing the passphrase, the previous version is not kept and the old ones are removed. While saving, the app writes encrypted temporary files in the vault's folder and the backup folder (any left behind by a forced quit are removed on the next save), and keeps a lock file, ".kagitaba.lock", in both folders so that Kagitaba saves in the same folder do not overlap. Decrypted contents are never written to a file.</li>
+      <li><strong>Touch ID enrollment</strong>: for each vault you set to open with Touch ID, the app stores in that Mac's keychain your passphrase wrapped with a Secure Enclave key, a reference to that key, the temporary public key used to wrap it, the vault's location, and when you confirmed the passphrase used for the enrollment. The enrollment is used only on that Mac.</li>
+      <li><strong>Settings</strong>: whether the Chrome extension link is on is saved as an app setting.</li>
+      <li><strong>Files for the Chrome extension link</strong>: when the link is on, the app writes a registration file (the location of its helper and which extension may connect) into Chrome's settings folder so that Chrome can find the helper, and removes it when you turn the link off. The app and its helper talk only within your Mac, through a connection point (browser.sock) in "~/Library/Application Support/Kagitaba". The browser.lock file there keeps the app from listening twice and remains after you turn the link off.</li>
+      <li><strong>The approval panel</strong>: when the extension sends an origin, the app looks in your vault for items matching it and shows them in the approval panel. If you choose <span lang="ja">「既存の項目に加える…」</span> (add to an existing item; for example when nothing matches), the app adds that origin to the item as a login location in your vault, and it stays in the vault file once you save.</li>
+      <li><strong>Kept only in memory</strong>: an open vault and its passphrase stay in memory until you lock it. When there are unsaved edits, auto-lock only hides the screen, and the vault and passphrase stay in memory. The item whose values were last handed over for a page through the extension is remembered in memory only, per page origin, and forgotten when items change, when you switch vaults, hide the screen or lock, and when you turn the link off.</li>
+      <li><strong>Clipboard</strong>: secret values that Kagitaba copies (for example with the copy button next to a value) are kept out of Universal Clipboard and cleared after 30 seconds and on lock, unless you have copied something else since. Anything else copied from Kagitaba's windows with the standard copy command while a vault is open (an item's title, for example) is also cleared after 30 seconds and on lock. "Copy origin" in the approval panel uses the ordinary clipboard.</li>
+    </ul>
+
+    <h2>The Chrome extension</h2>
+    <p>The extension fills login information from your Kagitaba vault into the login form of the page you are viewing. It acts only when you click its toolbar button (or use its shortcut).</p>
+    <h3>What it reads</h3>
+    <ul>
+      <li>The URL of the tab where you clicked, and the shape of that page's login form (the kinds and order of its fields, their autocomplete hints, whether they are visible, and where and how the form submits). This is used only to decide whether the form can be filled and to find matching items and ask for your approval in the app. Only a login form at the top level of an HTTPS page that submits to the same origin is filled.</li>
+      <li>After filling, it reads back the filled fields to check that the values went in.</li>
+      <li>It does not read page text, your browsing history, or the contents or URLs of other tabs. During an operation it only watches whether you switch tabs, and cancels the operation if you do.</li>
+    </ul>
+    <h3>What it gives the app</h3>
+    <ul>
+      <li>The page's origin (https://, the host name and the port; not the URL's path or query), which fields will be filled (username, password, or both), and a random value for each operation. The app uses these to show its approval panel.</li>
+    </ul>
+    <h3>What it receives from the app and puts into the page</h3>
+    <ul>
+      <li>Only when you approve in the app, it receives from the app on the same Mac the values that screen needs for the one item you chose (username, password, or both) and fills them into that page's form.</li>
+      <li>The extension never submits the form. However, the page is notified that the fields were filled, so its scripts can read the values and the page may submit the form itself, just as if you had typed them. Approve only when you are sure the page is the right one.</li>
+    </ul>
+    <h3>What it does not keep or send</h3>
+    <ul>
+      <li>The extension does not store the usernames and passwords it receives or anything it reads from pages, The values are filled into the page you approved and are not sent to any other third party, including the developer.</li>
+    </ul>
+    <h3>Permissions the extension uses</h3>
+    <ul>
+      <li><strong>activeTab</strong>: to insert the script that examines and fills the form into the tab where you clicked the button, and only that tab. The extension does not ask for access to all sites.</li>
+      <li><strong>scripting</strong>: to insert the scripts that examine and fill the form into that tab's page.</li>
+      <li><strong>nativeMessaging</strong>: to talk to the Kagitaba app on the same Mac for the approval and the values. It does not talk to any server on the internet.</li>
+    </ul>
+    <h3>Chrome Web Store User Data Policy</h3>
+    <p>The use of information received by the Kagitaba extension will adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements. The data is used only for the purpose described above (filling an approved item into a login form). It is not sold, not used for advertising, creditworthiness or any other purpose, and not transferred to any third party other than the page you approved for filling.</p>
+
+    <h2>This website</h2>
+    <p>This website (kagitaba.izawa.org) is served by GitHub Pages. The site itself uses no analytics and no cookies, but GitHub processes access logs in order to serve it.</p>
+
+    <h2>Changes to this policy</h2>
+    <p>If what Kagitaba handles changes, this page will be revised and its date updated.</p>
+
+    <h2>Contact</h2>
+    <p>Send questions about this policy to <a href="mailto:izawa@izawa.org">izawa@izawa.org</a>. Once the source code is public, you can also open an issue in the GitHub repository. Please report security problems privately, through the repository's Security tab or by email, not in a public issue.</p>
+  </section>
+</div>
+
+<footer>
+  <div class="inner">
+    <p><a href="/">Kagitaba</a></p>
+    <p><a href="/en/" lang="en">English</a></p>
+  </div>
+</footer>
+</body>
+</html>
