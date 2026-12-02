@@ -290,13 +290,15 @@ final class VaultSession: ObservableObject {
 
     /// 保管庫を復号して開く。typed はパスフレーズを入力したかどうか。入力したなら、登録の期限切れなどがあれば更新するかたずねる。
     /// Touch ID で取り出したときは、enteredAt にそのパスフレーズを最後に入力した日時を渡す。resume は「Touch ID で戻る」に使う鍵。
-    private func open(with secret: Data, typed: Bool, enteredAt: Date? = nil, resume: Data?) {
-        guard !busy, document == nil, let url else { return }
+    /// 戻り値は復号の完了を処理する Task。Touch ID で開くときに、復号まで待つために使う。
+    @discardableResult
+    private func open(with secret: Data, typed: Bool, enteredAt: Date? = nil, resume: Data?) -> Task<Void, Never>? {
+        guard !busy, document == nil, let url else { return nil }
         let generation = lockRequests
         busy = true
         unlocking = true
         busyMessage = "復号しています"
-        Task {
+        return Task {
             defer {
                 unlocking = false
                 finishBusy()
@@ -583,12 +585,13 @@ final class VaultSession: ObservableObject {
     /// ロックした保管庫を、Touch ID で取り出したパスフレーズで開く。照合のあいだにロック要求や保管庫の切り替えがあれば、その試行を取り消す。
     /// 戻り値は照合の完了を処理する Task。試験が完了を待つために使う。
     @discardableResult
-    func unlockWithBiometrics() -> Task<Void, Never>? {
+    /// reason はシステムのダイアログに出す文（既定は「「名前」を開く」）。戻り値の Task は、復号を終えるまで待つ。
+    func unlockWithBiometrics(reason: String? = nil) -> Task<Void, Never>? {
         guard document == nil, !busy, !verifyingBiometrics, enrollmentState == .ready, let target = url else { return nil }
         let generation = lockRequests
         // 「Touch ID で戻る」の鍵は、指紋を求める前に作る。照合のあいだに足された指紋は、戻るときに通らない。
         let resume = makeResumeKey()
-        let attempt = enrollments.begin(target, "「\(target.lastPathComponent)」を開く")
+        let attempt = enrollments.begin(target, reason ?? "「\(target.lastPathComponent)」を開く")
         unlockAttempt = attempt
         verifyingBiometrics = true
         return Task {
@@ -606,7 +609,7 @@ final class VaultSession: ObservableObject {
                     refreshEnrollmentState()
                     return
                 }
-                open(with: found.passphrase, typed: false, enteredAt: found.enteredAt, resume: resume)
+                await open(with: found.passphrase, typed: false, enteredAt: found.enteredAt, resume: resume)?.value
             case .cancelled: break
             case .failed(let reason):
                 // 属性の日時（表示用）が期限内でも、記録の日時で期限切れと分かることがある。
@@ -615,6 +618,20 @@ final class VaultSession: ObservableObject {
                 message = reason
                 refreshEnrollmentState()
             }
+        }
+    }
+
+    /// Chrome 拡張機能の要求で、target の保管庫を Touch ID で開く。本体を起動してから、まだ保管庫を選んでいないときに限る
+    /// （手動や自動でロックしたあとに、ブラウザの要求で開き直すことはしない）。登録があり期限内で、Touch ID が使えるときだけ始める。
+    /// 戻り値は、照合と復号を終えたら、target を開けたかどうかを返す Task。始められなければ nil（保管庫は選ばない）。
+    func openForBrowser(_ target: URL) -> Task<Bool, Never>? {
+        guard url == nil, document == nil, !busy, !verifyingBiometrics, biometrics.available(),
+              (try? enrollments.enteredAt(target)).flatMap({ $0 }).map({ Enrollments.isFresh($0, now: now()) }) == true else { return nil }
+        selectFile(target)
+        guard url == target, let attempt = unlockWithBiometrics(reason: "Chrome のページに入力するため「\(target.lastPathComponent)」を開く") else { return nil }
+        return Task {
+            await attempt.value
+            return document != nil && url == target
         }
     }
 

@@ -237,20 +237,26 @@ extension RoundTrip {
         require(session.document == nil, "取り消した照合の成功で開いた")
 
         // 照合のあと、復号のあいだにロックの要求があれば開かない。
-        try await fake.answer(8, .verified(()), completion: session.unlockWithBiometrics())
+        _ = session.unlockWithBiometrics()
+        try await fake.answer(8, .verified(()), completion: nil)
+        for _ in 0..<200 where !session.busy { try await Task.sleep(for: .milliseconds(1)) }
         require(session.busy, "復号中")
         session.requestAutoLock()
         try await settle()
         require(session.document == nil, "復号中のロック要求のあとに開いた")
 
         // 照合のあと、復号のあいだに手動でロックしたり別の保管庫に切り替えたりしても開かない。
-        try await fake.answer(9, .verified(()), completion: session.unlockWithBiometrics())
+        _ = session.unlockWithBiometrics()
+        try await fake.answer(9, .verified(()), completion: nil)
+        for _ in 0..<200 where !session.busy { try await Task.sleep(for: .milliseconds(1)) }
         require(session.busy && session.canCancelUnlock && session.canClose(), "復号中（手動ロック）")
         session.lock()
         try await settle()
         require(session.document == nil && session.url == file, "復号中の手動ロックのあとに開いた")
         let other = root.appendingPathComponent("指紋の試験の別の保管庫.age")
-        try await fake.answer(10, .verified(()), completion: session.unlockWithBiometrics())
+        _ = session.unlockWithBiometrics()
+        try await fake.answer(10, .verified(()), completion: nil)
+        for _ in 0..<200 where !session.busy { try await Task.sleep(for: .milliseconds(1)) }
         require(session.busy, "復号中（切り替え）")
         session.selectFile(other)
         try await settle()

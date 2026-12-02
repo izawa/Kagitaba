@@ -69,6 +69,7 @@ final class BrowserLink {
     /// 待ち受けをやめ、受け付けた接続を閉じ、承認を失効させる。
     func stop() {
         guard let source = listener else { return }
+        approval.cancelPending()
         approval.reset()
         listener = nil
         source.cancel()

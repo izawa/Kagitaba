@@ -32,6 +32,7 @@ import Darwin
         checkDraftWebsite()
         try checkLoginOrigins()
         try await checkBrowserApproval(at: root.appendingPathComponent("ブラウザ試験.age"), password: String(decoding: pass, as: UTF8.self))
+        try await checkBrowserAutoOpen(at: root.appendingPathComponent("ブラウザの自動で開く試験.age"), password: String(decoding: pass, as: UTF8.self))
         try checkFrames()
         try await checkBrowserLink(at: root.appendingPathComponent("ソケット試験.age"), password: String(decoding: pass, as: UTF8.self))
         try await checkTemplateSession(at: root.appendingPathComponent("種類の試験.age"), original: original, password: String(decoding: pass, as: UTF8.self))

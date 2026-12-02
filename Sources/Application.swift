@@ -14,12 +14,21 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     /// Chrome 拡張機能との連携を入れているか。既定は切る。
     static let browserLinkKey = "ChromeExtensionLinkEnabled"
+    /// Chrome の要求で、本体の起動直後に Touch ID で開く保管庫のパス。空なら自動では開かない（中継役も本体を起動しない）。
+    static let autoOpenKey = "ChromeAutoOpenVault"
+    /// 中継役が本体を裏で起動するときに付ける引数。ウインドウを前に出さないためだけに使い、守りの判断には使わない。
+    static let backgroundArgument = "-KagitabaBackground"
+    private let launchedInBackground = CommandLine.arguments.contains(backgroundArgument)
+    /// メインのウインドウを出したことがあるか。出す前に承認のパネルを閉じても、最後のウインドウを閉じたとして終了しないようにする。
+    private var windowShown = false
     private lazy var approval = BrowserApproval(session: session, present: ApprovalPanel.present,
                                                 checkIdle: { [weak self] in _ = self?.lockIfIdle() },
-                                                bringForward: { [weak self] in
-                                                    NSApp.activate(ignoringOtherApps: true)
-                                                    if self?.window.isMiniaturized == true { self?.window.deminiaturize(nil) }
-                                                    self?.window.makeKeyAndOrderFront(nil)
+                                                bringForward: { [weak self] in self?.showWindow() },
+                                                autoOpenTarget: {
+                                                    UserDefaults.standard.string(forKey: Self.autoOpenKey).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+                                                },
+                                                frontmostBrowser: {
+                                                    NSWorkspace.shared.frontmostApplication.flatMap { $0.bundleIdentifier == "com.google.Chrome" ? $0 : nil }
                                                 })
     private lazy var browserLink = BrowserLink(approval: approval)
 
@@ -58,6 +67,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         file.addItem(.separator())
         command("パスフレーズを変更…", #selector(changePassphrase), "", in: file)
         command("この Mac で Touch ID で開く", #selector(toggleTouchIDUnlock), "", in: file)
+        command("Chrome から呼ばれたら Touch ID でこの保管庫を開く", #selector(toggleAutoOpen), "", in: file)
         command("保管庫をロック", #selector(lock), "l", in: file)
         let edit = submenu("編集", in: menu)
         for (name, selector, key) in [("取り消す", "undo:", "z"), ("やり直す", "redo:", "Z")] {
@@ -80,9 +90,17 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        if let pending { session.selectFile(pending); self.pending = nil }
+        // 中継役が裏で起動したときは、Chrome から前面を奪わない。Dock から開き直したらウインドウを出す。
+        if !launchedInBackground {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            windowShown = true
+        }
+        if let pending {
+            session.selectFile(pending)
+            self.pending = nil
+            if launchedInBackground { showWindow() }   // 起動の途中で Finder から開いた保管庫は、ウインドウを出して見せる
+        }
         startAutoLock()
         if UserDefaults.standard.bool(forKey: Self.browserLinkKey) { setBrowserLink(true) }
     }
@@ -108,6 +126,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             UserDefaults.standard.set(true, forKey: Self.browserLinkKey)
         } catch {
+            if launchedInBackground && !window.isVisible { return }   // 裏で起動したときは、ウインドウのない警告を出さない
             let alert = NSAlert()
             alert.messageText = "Chrome 拡張機能と連携できません"
             alert.informativeText = (error as? LocalizedError)?.errorDescription ?? "ホストの登録ファイルを書けませんでした。"
@@ -182,7 +201,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func application(_ sender: NSApplication, open urls: [URL]) {
         guard let url = urls.first, url.isFileURL else { return }
-        if window == nil { pending = url } else { session.selectFile(url) }
+        if window == nil { pending = url } else {
+            session.selectFile(url)
+            // 裏で起動してウインドウを出していなくても、Finder から開いたときは出す。
+            showWindow()
+        }
     }
 
     private func submenu(_ title: String, in menu: NSMenu) -> NSMenu {
@@ -248,6 +271,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return true
         }
         if item.action == #selector(lock), session.canCancelUnlock { return true }   // 照合中・復号中の解錠を取り消す
+        if item.action == #selector(toggleAutoOpen) {
+            let selected = autoOpenSelected
+            item.state = selected ? .on : .off
+            // 設定するには、Touch ID の登録がある保管庫を開いている必要がある。保管庫を開いていなければ、設定があるときに解除できる。
+            let configured = UserDefaults.standard.string(forKey: Self.autoOpenKey).map { !$0.isEmpty } ?? false
+            if session.document == nil { return configured }
+            return selected || (session.touchIDUnlockEnabled && !session.screenLocked)
+        }
         if item.action == #selector(toggleTouchIDUnlock) {
             item.state = session.touchIDUnlockEnabled ? .on : .off
             return session.canToggleTouchIDUnlock && session.preview == nil && session.draft == nil
@@ -275,6 +306,38 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc func toggleTouchIDUnlock() { session.setTouchIDUnlock(!session.touchIDUnlockEnabled) }
 
+    /// 開いている保管庫を、Chrome から呼ばれたときに自動で開く保管庫にするか。
+    /// 設定した保管庫を選んでいるときか、保管庫を開いていないとき（設定した保管庫を移動・削除したときなど）は、解除する。
+    @objc func toggleAutoOpen() {
+        if autoOpenSelected || session.document == nil {
+            UserDefaults.standard.removeObject(forKey: Self.autoOpenKey)
+            approval.cancelPending()   // 自動で開いている途中なら取り消す
+        } else if let url = session.url, session.touchIDUnlockEnabled {
+            UserDefaults.standard.set(url.standardizedFileURL.path, forKey: Self.autoOpenKey)
+        }
+    }
+
+    /// 開いている保管庫が、自動で開く保管庫として設定されているか。
+    private var autoOpenSelected: Bool {
+        guard let path = UserDefaults.standard.string(forKey: Self.autoOpenKey), !path.isEmpty else { return false }
+        return session.url?.standardizedFileURL.path == path
+    }
+
+    /// メインのウインドウを前に出す。
+    private func showWindow() {
+        windowShown = true
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Dock のアイコンを押したとき。裏で起動してウインドウを出していなければ出す。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // 承認の画面だけが見えていても、メインのウインドウが見えていなければ出す。
+        if !window.isVisible { showWindow() }
+        return true
+    }
+
     /// 標準の「について」のパネルを開く。版の横に、ビルド番号とビルドしたコミットを出す。
     @objc func showAbout() {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -299,7 +362,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         browserLink.stop()
         session.lock()
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// メインのウインドウを閉じたら終了する。裏で起動してメインのウインドウを出していないあいだは、承認のパネルを閉じても終了しない。
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { windowShown }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         session.canClose() ? .terminateNow : .terminateCancel
     }

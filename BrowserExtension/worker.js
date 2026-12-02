@@ -4,8 +4,9 @@
 
 const host = "org.izawa.kagitaba";
 const takeLimitMs = 10000;
-// 本体が承認を待つのは2分まで。応答がなければ、ポートを閉じて操作を取り消す。
-const approvalLimitMs = 130000;
+// 本体が承認を待つのは2分まで（本体を起動して保管庫を開く時間を含む）。中継役が本体を起動するのに最大15秒かかるので、その分を足して待つ。
+// 応答がなければ、ポートを閉じて操作を取り消す。
+const approvalLimitMs = 150000;
 
 const messages = {
   app_unavailable: "Kagitaba が起動していないか、連携を入れていません",

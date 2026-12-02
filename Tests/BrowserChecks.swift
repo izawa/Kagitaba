@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 extension RoundTrip {
     /// オリジンの照合。項目のウェブサイトは完全一致でだけ照合し、要求のオリジンは正規の形に限る。
@@ -573,5 +573,123 @@ extension RoundTrip {
         require(try broken.serialized() == before, "壊れた値の行を変えない")
         try broken.change(1, .init(title: "題"))
         require(String(decoding: try broken.serialized(), as: UTF8.self).contains(#""vault_login_origins":"https://login.example.com""#), "ほかの編集で壊れた値を残す")
+    }
+}
+
+extension RoundTrip {
+    /// 本体の起動直後、Chrome の要求で既定の保管庫を Touch ID で開いてから承認を求める。
+    @MainActor
+    static func checkBrowserAutoOpen(at file: URL, password: String) async throws {
+        try VaultFile.write(try VaultCodec.transform(2, browserFixture(), Data(password.utf8)), to: file, expected: nil)
+        let biometrics = FakeBiometrics()
+        let fake = FakeEnrollments()
+        fake.records[file.path] = EnrolledPassphrase(passphrase: Data(password.utf8), enteredAt: Date())
+        var frontmost = true
+        var target: URL? = file
+        var timers: [@MainActor () -> Void] = []
+        var clock = ContinuousClock.now
+        var shown: [ApprovalRequest] = []
+        func make(_ session: VaultSession) -> BrowserApproval {
+            BrowserApproval(session: session, present: { request, _ in shown.append(request); return {} }, checkIdle: {},
+                            autoOpenTarget: { target }, frontmostBrowser: { frontmost ? NSRunningApplication.current : nil },
+                            now: { clock }, after: { _, action in timers.append(action) })
+        }
+        let r = "0123456789abcdef-_RQ"
+        let prepare = Data(#"{"v":2,"op":"prepare","r":"\#(r)","origin":"https://login.example.com","fields":"both"}"#.utf8)
+        /// 確かめたい結果が出るまで待つ（最大10秒）。
+        func waitUntil(_ done: () -> Bool) async throws {
+            for _ in 0..<1000 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        }
+
+        // 起動したばかりで保管庫を選んでいなければ、要求を保留して Touch ID で開き、開けたら承認を求める。
+        let session = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
+        let approval = make(session)
+        let first = FakeConnection()
+        approval.receive(prepare, from: first)
+        require(first.replies.isEmpty && session.url == file && session.verifyingBiometrics && fake.attempts.count == 1, "要求を保留して照合を始める")
+        // 保留中のほかの要求は busy。
+        let other = FakeConnection()
+        approval.receive(prepare, from: other)
+        require(other.last == "busy", "保留中のほかの要求")
+        try await fake.answer(0, .verified(()), completion: nil)
+        try await waitUntil { !shown.isEmpty }
+        require(session.document != nil && first.replies.isEmpty && shown.last?.candidates.map(\.row) == [1, 2, 9], "開いたら承認を求める")
+        session.lock()
+
+        // 一度保管庫を選んだあとは、ロックしていても自動では開かない。
+        let afterLock = FakeConnection()
+        approval.receive(prepare, from: afterLock)
+        require(afterLock.last == "locked" && fake.attempts.count == 1, "ロックのあとに自動で開いた")
+
+        // 照合を取り消したら locked を返し、保管庫は開かない。
+        let cancelling = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
+        let cancelApproval = make(cancelling)
+        let declined = FakeConnection()
+        cancelApproval.receive(prepare, from: declined)
+        try await fake.answer(1, .cancelled, completion: nil)
+        try await waitUntil { declined.last != nil }
+        require(declined.last == "locked" && cancelling.document == nil, "取り消したら locked")
+
+        // 照合中に接続が切れたら、照合を取り消し、遅れて成功しても開かない。
+        let dropping = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
+        let dropApproval = make(dropping)
+        let dropped = FakeConnection()
+        dropApproval.receive(prepare, from: dropped)
+        dropApproval.disconnected(dropped)
+        require(fake.attempts[2].cancelled && !dropping.verifyingBiometrics, "切断で照合を取り消す")
+        try await fake.answer(2, .verified(()), completion: nil)
+        // 取り消した照合の遅れた成功が、もし復号を始めていても終わるまで待つ。
+        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { !dropping.busy && !dropping.verifyingBiometrics }
+        require(dropping.document == nil && dropped.replies.isEmpty, "切断のあとに開いた")
+
+        // 期限までに開けなければ、照合を取り消して locked を返す。
+        let slow = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
+        timers = []
+        let slowApproval = make(slow)
+        let late = FakeConnection()
+        slowApproval.receive(prepare, from: late)
+        clock = clock.advanced(by: BrowserApproval.askLimit)
+        timers.forEach { $0() }
+        require(late.last == "locked" && fake.attempts[3].cancelled && slow.document == nil, "期限切れで locked")
+
+        // 連携を切ったら、保留中の照合を取り消して locked を返す。遅れて成功しても開かない。
+        let stopping = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
+        let stopApproval = make(stopping)
+        let stopped = FakeConnection()
+        stopApproval.receive(prepare, from: stopped)
+        stopApproval.cancelPending()
+        require(stopped.last == "locked" && fake.attempts[4].cancelled, "連携を切ったら取り消す")
+        try await fake.answer(4, .verified(()), completion: nil)
+        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { !stopping.busy && !stopping.verifyingBiometrics }
+        require(stopping.document == nil, "連携を切ったあとに開いた")
+
+        // 利用者が別の保管庫に切り替えたあとに接続が切れても、利用者の操作は取り消さない。
+        let switching = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
+        let switchApproval = make(switching)
+        let switchedAway = FakeConnection()
+        switchApproval.receive(prepare, from: switchedAway)
+        let elsewhere = file.deletingLastPathComponent().appendingPathComponent("切り替えた先.age")
+        switching.selectFile(elsewhere)
+        let locksAfterSwitch = switching.lockRequests
+        switchApproval.disconnected(switchedAway)
+        require(switching.lockRequests == locksAfterSwitch && switching.url == elsewhere, "切断で利用者の切り替えを取り消した")
+
+        // Chrome が前面にないとき、設定がないとき、登録がないとき、期限切れのときは、自動で開かない。
+        for (label, setup) in [("Chrome が前面にない", { frontmost = false }), ("設定がない", { target = nil }),
+                               ("登録がない", { fake.records[file.path] = nil }),
+                               ("期限切れ", { fake.records[file.path] = EnrolledPassphrase(passphrase: Data(password.utf8), enteredAt: Date().addingTimeInterval(-15 * 24 * 60 * 60)) })] {
+            frontmost = true
+            target = file
+            fake.records[file.path] = EnrolledPassphrase(passphrase: Data(password.utf8), enteredAt: Date())
+            setup()
+            let idle = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
+            let idleApproval = make(idle)
+            let refused = FakeConnection()
+            let attempts = fake.attempts.count
+            idleApproval.receive(prepare, from: refused)
+            require(refused.last == "locked" && fake.attempts.count == attempts && idle.url == nil, "\(label)ときに自動で開いた")
+        }
     }
 }

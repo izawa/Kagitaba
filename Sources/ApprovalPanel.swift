@@ -272,7 +272,8 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
 
     private func show() {
         Self.shown.append(self)
-        previous = NSWorkspace.shared.frontmostApplication
+        // 保管庫を自動で開いたあとは Kagitaba 自身が前面にいるので、開く前に前面だった Chrome を返す先にする。
+        previous = request.returnTo ?? NSWorkspace.shared.frontmostApplication
         showApproval()
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -287,10 +288,13 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         window.orderOut(nil)
         window.close()
         Self.shown.removeAll { $0 === self }
-        if returningFocus, let previous, previous != NSRunningApplication.current,
-           NSWorkspace.shared.frontmostApplication == NSRunningApplication.current {
-            NSApp.yieldActivation(to: previous)
-            previous.activate()
+        // 出したときに前面だったのが Kagitaba 自身だったとき（Chrome の要求で裏で起動し、Touch ID で保管庫を開いたときなど）は、
+        // 要求を送った Chrome に返す。返さないと、拡張機能が Chrome の前面を待つあいだに承認が失効する。
+        if returningFocus, NSWorkspace.shared.frontmostApplication == NSRunningApplication.current,
+           let target = previous.flatMap({ $0 == NSRunningApplication.current ? nil : $0 })
+            ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first {
+            NSApp.yieldActivation(to: target)
+            target.activate()
         }
     }
 

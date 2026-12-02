@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Combine
 
 /// 本体からブラウザへの応答。失敗の符号は docs/browser-extension.md の「メッセージ」の表と同じ。
@@ -36,6 +36,8 @@ struct ApprovalRequest {
     var loadAddable: @MainActor () -> [LoginCandidate] = { [] }
     /// 一致する項目がないとき、移行元のデータのウェブサイトがこのオリジンに一致する項目の行。加える先として勧める。
     var suggested: [Int] = []
+    /// 画面を閉じたときに前面を返すアプリ。保管庫を自動で開く前に前面だった Chrome。ふだんは nil（画面を出したときに前面だったアプリに返す）。
+    var returnTo: NSRunningApplication? = nil
 }
 
 /// 承認の画面での利用者の操作。
@@ -87,6 +89,20 @@ final class BrowserApproval {
     }
 
     private var hold: Hold?
+    /// 本体の起動直後に、既定の保管庫を Touch ID で開いているあいだ保留している要求。開けたら通常どおり承認を求める。
+    private struct Pending {
+        let id: UInt64
+        let connection: BrowserConnection
+        let r: String
+        let origin: LoginOrigin
+        let fields: LoginFields
+        let deadline: ContinuousClock.Instant
+        /// 開き始めたときの、本体のロックの回数。これが変わっていれば（利用者がロックや保管庫の切り替えをした）、取り消しでロックしない。
+        let lockRequests: Int
+        /// 開き始める前に前面だったアプリ（要求を送った Chrome）。承認の画面を閉じたら前面を返す。
+        let returnTo: NSRunningApplication?
+    }
+    private var pending: Pending?
     /// オリジンごとに、前回 take で返した項目の行と UUID。承認の画面で最初から選んでおくためだけに使う。
     private var remembered: [String: (row: Int, uuid: String)] = [:]
     /// オリジンを加えたあとも結果を示している画面を閉じる関数。ロックや連携を切ったときに閉じる。
@@ -97,6 +113,11 @@ final class BrowserApproval {
     private let checkIdle: @MainActor () -> Void
     /// Kagitaba を前に出し、メインのウインドウを前面にする。新しい項目の下書きを開いたときに呼ぶ。
     private let bringForward: @MainActor () -> Void
+    /// Chrome の要求で自動で開く保管庫（利用者が設定したもの）。設定がなければ nil。
+    private let autoOpenTarget: @MainActor () -> URL?
+    /// 最前面のアプリが Chrome ならそのアプリ、でなければ nil。身に覚えのない Touch ID の要求を減らすため、自動で開く前に確かめ、
+    /// 承認の画面を閉じたら、このとき前面だった Chrome に前面を返す。
+    private let frontmostBrowser: @MainActor () -> NSRunningApplication?
     private let now: () -> ContinuousClock.Instant
     private let after: (ContinuousClock.Instant, @escaping @MainActor () -> Void) -> Void
     private var watch: AnyCancellable?
@@ -105,6 +126,8 @@ final class BrowserApproval {
     /// 期限の判定（now）と期限のタイマー（after）は同じ時計の絶対時刻を使う。システムの時刻を変えても戻らない。
     init(session: VaultSession, present: @escaping ApprovalPresenter, checkIdle: @escaping @MainActor () -> Void,
          bringForward: @escaping @MainActor () -> Void = {},
+         autoOpenTarget: @escaping @MainActor () -> URL? = { nil },
+         frontmostBrowser: @escaping @MainActor () -> NSRunningApplication? = { NSRunningApplication.current },
          now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
          after: @escaping (ContinuousClock.Instant, @escaping @MainActor () -> Void) -> Void = { deadline, action in
              Task { @MainActor in
@@ -114,6 +137,8 @@ final class BrowserApproval {
          }) {
         self.session = session
         self.bringForward = bringForward
+        self.autoOpenTarget = autoOpenTarget
+        self.frontmostBrowser = frontmostBrowser
         self.present = present
         self.checkIdle = checkIdle
         self.now = now
@@ -135,6 +160,12 @@ final class BrowserApproval {
 
     /// 接続が切れたとき。その接続の承認を、応答せずに捨てる。
     func disconnected(_ connection: BrowserConnection) {
+        if let waiting = pending, waiting.connection === connection {
+            // 保管庫を開いている途中で接続が切れたら、その照合と復号を取り消す（遅れて成功しても開かない）。
+            pending = nil
+            abandon(waiting)
+            return
+        }
         guard let current = hold, current.connection === connection else { return }
         hold = nil
         current.dismiss?()
@@ -148,6 +179,21 @@ final class BrowserApproval {
         revoke()
     }
 
+    /// 連携を切ったとき。保管庫を自動で開いている途中なら取り消す（世代の変化では取り消さない。開けたときにも世代は変わる）。
+    func cancelPending() {
+        guard let waiting = pending else { return }
+        pending = nil
+        abandon(waiting)
+        finish(waiting.connection, "locked", waiting.r)
+    }
+
+    /// 自動で開いている途中の照合と復号を取り消す。開いてしまっていれば閉じる。
+    /// 開き始めたあとに利用者がロックや保管庫の切り替えをしていれば、利用者の操作を取り消さないよう、何もしない。
+    private func abandon(_ waiting: Pending) {
+        guard session.lockRequests == waiting.lockRequests else { return }
+        session.lock()
+    }
+
     /// 待っている承認と承認済みの要求を失効させる。
     func revoke() {
         guard let current = hold else { return }
@@ -158,10 +204,53 @@ final class BrowserApproval {
 
     private func prepare(_ r: String, _ requested: String, _ fields: LoginFields, from connection: BrowserConnection) {
         if let current = hold, current.connection === connection { return reject(connection) }  // 同じ接続での二度目の prepare
+        if let waiting = pending, waiting.connection === connection { return reject(connection) }
         guard let origin = LoginOrigin(request: requested) else { return reject(connection) }
         // 期限は受け付けた時点から数え、候補を探す時間で、一致する項目の有無が応答時間に表れないようにする。
+        // 保管庫を自動で開くときも、開くまでの時間を含めて同じ期限にする。
         let deadline = now().advanced(by: Self.askLimit)
         checkIdle()
+        if pending != nil { return finish(connection, "busy", r) }
+        if session.readiness == .locked, hold == nil, let browser = frontmostBrowser(), let target = autoOpenTarget(),
+           let opening = session.openForBrowser(target) {
+            issued &+= 1
+            let id = issued
+            pending = Pending(id: id, connection: connection, r: r, origin: origin, fields: fields, deadline: deadline,
+                              lockRequests: session.lockRequests, returnTo: browser)
+            after(deadline) { [weak self] in self?.expirePending(id) }
+            Task { [weak self] in
+                let opened = await opening.value
+                self?.resumePending(id, opened: opened)
+            }
+            return
+        }
+        ask(r, origin, fields, from: connection, deadline: deadline)
+    }
+
+    /// 保管庫を開き終えたら、保留した要求を通常どおり処理する。開けなかったら locked を返す。
+    private func resumePending(_ id: UInt64, opened: Bool) {
+        guard let waiting = pending, waiting.id == id else { return }
+        pending = nil
+        // 照合のあいだに利用者がロックや保管庫の切り替えをしていれば、この要求では承認を求めない（利用者の操作はそのまま）。
+        guard opened, now() < waiting.deadline, session.lockRequests == waiting.lockRequests else {
+            // 期限を過ぎてから開けたときは、期限のタイマーと同じく閉じる。
+            if opened { abandon(waiting) }
+            return finish(waiting.connection, "locked", waiting.r)
+        }
+        ask(waiting.r, waiting.origin, waiting.fields, from: waiting.connection, deadline: waiting.deadline, returnTo: waiting.returnTo)
+    }
+
+    /// 保管庫を開き終える前に期限が来たら、照合と復号を取り消して locked を返す。
+    private func expirePending(_ id: UInt64) {
+        guard let waiting = pending, waiting.id == id, now() >= waiting.deadline else { return }
+        pending = nil
+        abandon(waiting)
+        finish(waiting.connection, "locked", waiting.r)
+    }
+
+    /// 承認を求める。本体が秘密を渡せる状態でなければ、その状態を返す。
+    private func ask(_ r: String, _ origin: LoginOrigin, _ fields: LoginFields, from connection: BrowserConnection,
+                     deadline: ContinuousClock.Instant, returnTo: NSRunningApplication? = nil) {
         switch session.readiness {
         case .busy: return finish(connection, "busy", r)
         case .locked: return finish(connection, "locked", r)
@@ -183,6 +272,7 @@ final class BrowserApproval {
         after(deadline) { [weak self] in self?.expire(id) }
         var request = ApprovalRequest(origin: origin, candidates: candidates, fields: fields, preselected: preselected)
         request.suggested = suggested
+        request.returnTo = returnTo
         if hold?.addable == true {
             request.loadAddable = { [weak self] in
                 guard let self, let current = self.hold, current.id == id, self.session.vaultGeneration == current.generation else { return [] }
