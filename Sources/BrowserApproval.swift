@@ -191,7 +191,7 @@ final class BrowserApproval {
     /// 開き始めたあとに利用者がロックや保管庫の切り替えをしていれば、利用者の操作を取り消さないよう、何もしない。
     private func abandon(_ waiting: Pending) {
         guard session.lockRequests == waiting.lockRequests else { return }
-        session.lock()
+        session.abandonBrowserOpen()
     }
 
     /// 待っている承認と承認済みの要求を失効させる。
@@ -233,8 +233,8 @@ final class BrowserApproval {
         pending = nil
         // 照合のあいだに利用者がロックや保管庫の切り替えをしていれば、この要求では承認を求めない（利用者の操作はそのまま）。
         guard opened, now() < waiting.deadline, session.lockRequests == waiting.lockRequests else {
-            // 期限を過ぎてから開けたときは、期限のタイマーと同じく閉じる。
-            if opened { abandon(waiting) }
+            // 期限を過ぎてから開けたときは、期限のタイマーと同じく閉じる。開けなかったときは、次の要求では自動で開かない。
+            if opened { abandon(waiting) } else if session.lockRequests == waiting.lockRequests { session.declineBrowserOpen() }
             return finish(waiting.connection, "locked", waiting.r)
         }
         ask(waiting.r, waiting.origin, waiting.fields, from: waiting.connection, deadline: waiting.deadline, returnTo: waiting.returnTo)

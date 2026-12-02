@@ -614,21 +614,43 @@ extension RoundTrip {
         try await fake.answer(0, .verified(()), completion: nil)
         try await waitUntil { !shown.isEmpty }
         require(session.document != nil && first.replies.isEmpty && shown.last?.candidates.map(\.row) == [1, 2, 9], "開いたら承認を求める")
+        // 自動ロックで閉じたあとは、もう一度 Touch ID で開いて承認を求める。
+        session.requestAutoLock()
+        require(session.document == nil, "自動ロック")
+        let afterAutoLock = FakeConnection()
+        let shownBefore = shown.count
+        approval.receive(prepare, from: afterAutoLock)
+        require(afterAutoLock.replies.isEmpty && session.verifyingBiometrics && fake.attempts.count == 2, "自動ロックのあとに照合を始める")
+        try await fake.answer(1, .verified(()), completion: nil)
+        try await waitUntil { shown.count > shownBefore }
+        require(session.document != nil && session.url == file, "自動ロックのあとに開いて承認を求める")
+        // 手動でロックしたあとは、自動では開かない。
         session.lock()
-
-        // 一度保管庫を選んだあとは、ロックしていても自動では開かない。
         let afterLock = FakeConnection()
         approval.receive(prepare, from: afterLock)
-        require(afterLock.last == "locked" && fake.attempts.count == 1, "ロックのあとに自動で開いた")
+        require(afterLock.last == "locked" && fake.attempts.count == 2, "手動のロックのあとに自動で開いた")
+        // 自動ロックのあとでも、ほかの保管庫に切り替えていれば開かない。
+        session.unlock(password)
+        try await waitUntil { session.document != nil }
+        session.requestAutoLock()
+        session.selectFile(file.deletingLastPathComponent().appendingPathComponent("切り替えた別の保管庫.age"))
+        let afterSwitch = FakeConnection()
+        approval.receive(prepare, from: afterSwitch)
+        require(afterSwitch.last == "locked" && fake.attempts.count == 2, "切り替えたあとに自動で開いた")
 
         // 照合を取り消したら locked を返し、保管庫は開かない。
         let cancelling = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
         let cancelApproval = make(cancelling)
         let declined = FakeConnection()
         cancelApproval.receive(prepare, from: declined)
-        try await fake.answer(1, .cancelled, completion: nil)
+        try await fake.answer(2, .cancelled, completion: nil)
         try await waitUntil { declined.last != nil }
         require(declined.last == "locked" && cancelling.document == nil, "取り消したら locked")
+        // 取り消したあとは、次の要求では自動で開かない（身に覚えのない要求を繰り返させない）。
+        let again = FakeConnection()
+        let attemptsAfterCancel = fake.attempts.count
+        cancelApproval.receive(prepare, from: again)
+        require(again.last == "locked" && fake.attempts.count == attemptsAfterCancel, "取り消したあとに自動で開いた")
 
         // 照合中に接続が切れたら、照合を取り消し、遅れて成功しても開かない。
         let dropping = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
@@ -636,12 +658,18 @@ extension RoundTrip {
         let dropped = FakeConnection()
         dropApproval.receive(prepare, from: dropped)
         dropApproval.disconnected(dropped)
-        require(fake.attempts[2].cancelled && !dropping.verifyingBiometrics, "切断で照合を取り消す")
-        try await fake.answer(2, .verified(()), completion: nil)
+        require(fake.attempts[3].cancelled && !dropping.verifyingBiometrics, "切断で照合を取り消す")
+        try await fake.answer(3, .verified(()), completion: nil)
         // 取り消した照合の遅れた成功が、もし復号を始めていても終わるまで待つ。
         try await Task.sleep(for: .milliseconds(50))
         try await waitUntil { !dropping.busy && !dropping.verifyingBiometrics }
         require(dropping.document == nil && dropped.replies.isEmpty, "切断のあとに開いた")
+        // 切断は利用者の判断ではないので、次の要求ではまた自動で開く。
+        let retry = FakeConnection()
+        let attemptsAfterDrop = fake.attempts.count
+        dropApproval.receive(prepare, from: retry)
+        require(retry.replies.isEmpty && fake.attempts.count == attemptsAfterDrop + 1, "切断のあとに自動で開けない")
+        dropApproval.disconnected(retry)
 
         // 期限までに開けなければ、照合を取り消して locked を返す。
         let slow = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
@@ -651,7 +679,7 @@ extension RoundTrip {
         slowApproval.receive(prepare, from: late)
         clock = clock.advanced(by: BrowserApproval.askLimit)
         timers.forEach { $0() }
-        require(late.last == "locked" && fake.attempts[3].cancelled && slow.document == nil, "期限切れで locked")
+        require(late.last == "locked" && fake.attempts[5].cancelled && slow.document == nil, "期限切れで locked")
 
         // 連携を切ったら、保留中の照合を取り消して locked を返す。遅れて成功しても開かない。
         let stopping = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
@@ -659,8 +687,8 @@ extension RoundTrip {
         let stopped = FakeConnection()
         stopApproval.receive(prepare, from: stopped)
         stopApproval.cancelPending()
-        require(stopped.last == "locked" && fake.attempts[4].cancelled, "連携を切ったら取り消す")
-        try await fake.answer(4, .verified(()), completion: nil)
+        require(stopped.last == "locked" && fake.attempts[6].cancelled, "連携を切ったら取り消す")
+        try await fake.answer(6, .verified(()), completion: nil)
         try await Task.sleep(for: .milliseconds(50))
         try await waitUntil { !stopping.busy && !stopping.verifyingBiometrics }
         require(stopping.document == nil, "連携を切ったあとに開いた")

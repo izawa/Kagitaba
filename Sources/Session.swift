@@ -116,6 +116,9 @@ final class VaultSession: ObservableObject {
     /// 「Touch ID で戻る」に使う鍵。保管庫を開く操作の始めに、その時点で登録されている指紋に結び付けて作る。
     /// あとから指紋を足すと使えなくなるので、Mac のログインパスワードで指紋を足しても戻れない。ロックで捨てる。
     private var resumeKey: Data?
+    /// いまのロックが自動ロック（無操作、スリープ、画面ロックなど）によるものか。手動のロックや保管庫の切り替えでは false。
+    /// Chrome の要求で保管庫を自動で開くのは、起動直後と、自動ロックのあとに限る。
+    private var lockedAutomatically = false
     /// Touch ID で開けなかった保管庫と、その理由。次にその保管庫をパスフレーズで開いたとき、登録を更新するかたずねる。
     private var pendingRenewals: [URL: EnrollmentUpdate] = [:]
     private var autoLockRequested = false
@@ -516,6 +519,7 @@ final class VaultSession: ObservableObject {
             let result = message
             lock()
             message = result
+            lockedAutomatically = true
         }
     }
 
@@ -621,18 +625,33 @@ final class VaultSession: ObservableObject {
         }
     }
 
-    /// Chrome 拡張機能の要求で、target の保管庫を Touch ID で開く。本体を起動してから、まだ保管庫を選んでいないときに限る
-    /// （手動や自動でロックしたあとに、ブラウザの要求で開き直すことはしない）。登録があり期限内で、Touch ID が使えるときだけ始める。
+    /// Chrome 拡張機能の要求で、target の保管庫を Touch ID で開く。本体を起動してからまだ保管庫を選んでいないときか、
+    /// target を自動ロックで閉じたあとに限る（利用者が手動でロックしたあとは、ブラウザの要求で開き直さない）。
+    /// 登録があり期限内で、Touch ID が使えるときだけ始める。
     /// 戻り値は、照合と復号を終えたら、target を開けたかどうかを返す Task。始められなければ nil（保管庫は選ばない）。
     func openForBrowser(_ target: URL) -> Task<Bool, Never>? {
-        guard url == nil, document == nil, !busy, !verifyingBiometrics, biometrics.available(),
+        let afterAutoLock = lockedAutomatically && url?.standardizedFileURL == target.standardizedFileURL
+        guard url == nil || afterAutoLock, document == nil, !busy, !verifyingBiometrics, biometrics.available(),
               (try? enrollments.enteredAt(target)).flatMap({ $0 }).map({ Enrollments.isFresh($0, now: now()) }) == true else { return nil }
-        selectFile(target)
-        guard url == target, let attempt = unlockWithBiometrics(reason: "Chrome のページに入力するため「\(target.lastPathComponent)」を開く") else { return nil }
+        if !afterAutoLock { selectFile(target) }
+        guard url?.standardizedFileURL == target.standardizedFileURL, let attempt = unlockWithBiometrics(reason: "Chrome のページに入力するため「\(target.lastPathComponent)」を開く") else { return nil }
         return Task {
             await attempt.value
-            return document != nil && url == target
+            return document != nil && url?.standardizedFileURL == target.standardizedFileURL
         }
+    }
+
+    /// ブラウザの要求で開いている途中に、接続が切れたか期限が来たとき。照合と復号を取り消して閉じる。
+    /// 利用者の判断ではないので、次の要求でまた自動で開けるよう、自動ロックのあとと同じ扱いにする。
+    func abandonBrowserOpen() {
+        lock()
+        lockedAutomatically = true
+    }
+
+    /// ブラウザの要求で開けなかったとき（利用者が Touch ID を取り消した、照合に失敗したなど）。
+    /// 身に覚えのない要求を繰り返させないよう、利用者が自分で開くまで、次の要求では自動で開かない。
+    func declineBrowserOpen() {
+        lockedAutomatically = false
     }
 
     /// 開いている保管庫を、この Mac で Touch ID で開けるようにするか。
@@ -760,6 +779,7 @@ final class VaultSession: ObservableObject {
         key = Data()
         passphraseVerifiedAt = nil
         resumeKey = nil
+        lockedAutomatically = false
         preview = nil
         attachmentsOnly = false
         document = nil
