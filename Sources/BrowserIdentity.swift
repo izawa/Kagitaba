@@ -4,8 +4,13 @@ import Darwin
 
 /// Chrome 拡張機能との連携で、本体とネイティブホストが共有する識別。
 enum BrowserExtension {
-    /// 連携を許す拡張機能のオリジン。手元から読み込む拡張機能の ID は、manifest の key（公開鍵）で決まる。
-    static let origin = "chrome-extension://iaigmcmehiloohcfbcnaldoiimackmbe/"
+    /// 連携を許す拡張機能の ID。Chrome ウェブストアが決めたもので、手元から読み込む拡張機能も、
+    /// manifest の key（ストアの公開鍵）で同じ ID になる。
+    static let id = "iemkalfkngljmdfljdibijolbfoekhhl"
+    /// 連携を許す拡張機能のオリジン。
+    static let origin = "chrome-extension://\(id)/"
+    /// ストアの拡張機能のページ（限定公開なので、検索や一覧には出ない）。
+    static let storeURL = URL(string: "https://chromewebstore.google.com/detail/\(id)")!
     /// Native Messaging のホストの名前。
     static let hostName = "org.izawa.kagitaba"
 }

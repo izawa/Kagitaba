@@ -6,7 +6,7 @@
 
 第一段では、利用者が Chrome のツールバーの Kagitaba のボタンを押し、Kagitaba 本体の画面で宛先と項目を承認したときに限り、そのタブのログインフォームに一度だけ入力する。対象は次の条件をすべて満たす場合に限る。
 
-- ブラウザは Google Chrome の安定版で、拡張機能は「パッケージ化されていない拡張機能を読み込む」で手元から入れる
+- ブラウザは Google Chrome の安定版で、拡張機能は Chrome ウェブストアの限定公開のページから入れる（開発と確認では、アプリに同梱したフォルダを「パッケージ化されていない拡張機能を読み込む」で手元から入れる）
 - ページは HTTPS で、入力先は最上位のフレームの文書
 - 同じフォームに、表示された編集できるユーザー名の欄と既存のパスワードの欄が一組だけある
 - そのフォームの送信先が同じ HTTPS オリジンで、送信の方法が POST
@@ -28,7 +28,7 @@ Chrome 拡張機能 ⇄（標準入出力）⇄ kagitaba-chrome-host ⇄（Unix 
 
 本体は、秘密を一件渡すたびに、宛先と項目を画面に出して利用者の承認を求める。経路の各段で相手を確かめる仕組みも置くが、同じユーザーで動く悪意あるプロセスを確実に締め出せる段はない。理由は次の三つである。
 
-- パッケージ化されていない拡張機能の ID は、manifest の `key`（公開鍵）から決まる。公開鍵は誰でも写せるので、開発者モードで別の拡張機能を読み込めば同じ ID を名乗れる。コマンド行の `--load-extension` はブランド版の Chrome 137 で廃止されたが、プロファイルの設定ファイルを書き換えて読み込ませる余地は残る【未確認】。
+- パッケージ化されていない拡張機能の ID は、manifest の `key`（公開鍵）から決まる。公開鍵は誰でも写せるので、開発者モードで別の拡張機能を読み込めば同じ ID を名乗れる。拡張機能をウェブストアから入れても、ホストが受け取るのはオリジンだけなので、同じ ID を名乗る手元の拡張機能とストアの拡張機能を見分けられない。コマンド行の `--load-extension` はブランド版の Chrome 137 で廃止されたが、プロファイルの設定ファイルを書き換えて読み込ませる余地は残る【未確認】。
 - ネイティブホストに起動制約（親プロセスが Google Chrome であること）を付けても、悪意あるプロセスが本物の Chrome を細工したプロファイルで起動すれば、Chrome がホストを起動する。Chrome 158 で確かめたところ、`--user-data-dir` で指定したディレクトリのホストの登録ファイルを Chrome は読み、起動制約を付けたホストも起動した（[実装前の確認](chrome-check.md)）。
 - ソケットの相手の確認（後述）は、カーネルの実装上、プロセス ID の再利用で取り違える余地がある。
 
@@ -112,7 +112,7 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 
 メッセージは UTF-8 の JSON で、その前にバイト数をネイティブのバイト順の32ビットで置く（Native Messaging の形式）。ソケットの上でも同じ形式を使う。長さは、領域を確保する前に 64 KiB 以下であることを確かめ、超えたら接続を切る。`r` は操作ごとに拡張機能が作る乱数で、同じ接続の中でだけ有効とする。
 
-本体は、要求の形を厳しく確かめる。`v` は整数の 2、`r` は英数字と `-`、`_` だけの16〜64文字とする（`+`、`/`、`=` を含む Base64 は使えない）。キーの顔ぶれは `op` ごとに決まっていて、`prepare` は `v`、`op`、`r`、`origin`、`fields`、`take` は `v`、`op`、`r` だけを持つ。未知のキーがあれば拒む。`fields` は入力する欄で、`both`（ユーザー名とパスワード）、`username`（ユーザー名だけ）、`password`（パスワードだけ）のどれかとする。`fill` には、承認した欄の値だけを入れる（「別の画面で尋ねるフォーム」）。版 1（`fields` のない形）は受け付けない。本体と拡張機能は同じアプリに同梱するので、版をそろえて更新する。
+本体は、要求の形を厳しく確かめる。`v` は整数の 2、`r` は英数字と `-`、`_` だけの16〜64文字とする（`+`、`/`、`=` を含む Base64 は使えない）。キーの顔ぶれは `op` ごとに決まっていて、`prepare` は `v`、`op`、`r`、`origin`、`fields`、`take` は `v`、`op`、`r` だけを持つ。未知のキーがあれば拒む。`fields` は入力する欄で、`both`（ユーザー名とパスワード）、`username`（ユーザー名だけ）、`password`（パスワードだけ）のどれかとする。`fill` には、承認した欄の値だけを入れる（「別の画面で尋ねるフォーム」）。版 1（`fields` のない形）は受け付けない。拡張機能はウェブストアで自動で更新されるので、本体と拡張機能の版は一時的にずれる。本体も拡張機能もキーの顔ぶれを厳しく確かめるので、任意のキーを一つ足すだけでも、古い相手とは通じなくなる。メッセージの形を変える版では、新旧の組み合わせを試験し、切り替えのあいだも版 2 で通じる手順を決めてから出す。
 
 ```jsonl
 {"v":2,"op":"prepare","r":"<乱数>","origin":"https://login.example.com","fields":"both"}
@@ -195,11 +195,12 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 {
   "manifest_version": 3,
   "name": "Kagitaba",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "minimum_chrome_version": "121",
-  "key": "<公開鍵を Base64 で1行にしたもの>",
+  "key": "<ウェブストアの公開鍵を Base64 で1行にしたもの>",
+  "icons": {"16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"},
   "permissions": ["activeTab", "scripting", "nativeMessaging"],
-  "action": {"default_title": "Kagitaba から入力"},
+  "action": {"default_title": "Kagitaba から入力", "default_icon": {"16": "icons/16.png", "32": "icons/32.png"}},
   "commands": {"_execute_action": {"suggested_key": {"mac": "Command+Shift+K"}}},
   "background": {"service_worker": "worker.js", "type": "module"}
 }
@@ -207,9 +208,9 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 
 `host_permissions`、`tabs`、`storage`、常駐のコンテンツスクリプトは使わない。ボタンを押したタブにだけ、`activeTab` と `scripting` でスクリプトを入れる。注入先を文書の ID で指定する機能と、注入の結果に文書の ID が入る機能は Chrome 106 から、祖先の透明化まで含めて欄が見えるかを判定する `checkVisibility` の `opacityProperty` は Chrome 121 からなので、121 を下限とする。ポップアップは作らず、ボタンとショートカットのどちらも `chrome.action.onClicked` で受ける。ショートカットはほかの拡張機能と重なると割り当てられないので、`chrome://extensions/shortcuts` で変えられる。拡張機能には、ほかの拡張機能やページからのメッセージを受ける口を作らない。
 
-拡張機能の ID は、自分で作った鍵の公開鍵を `key` に入れて固定する（ID は `iaigmcmehiloohcfbcnaldoiimackmbe`）。パッケージ化されていない拡張機能の読み込みでは秘密鍵を使わないので、秘密鍵は残さない。将来、ウェブストアで限定公開すると、ストアが決めた別の ID になる。本体はホストの登録ファイルを自分で書くので、`allowed_origins` とホストの検査に新しい ID を一つ足せばよい。
+拡張機能は、Chrome ウェブストアで限定公開（検索や一覧に出ず、ページの URL を知る人だけが入れられる）で配る。ID はストアが決めた `iemkalfkngljmdfljdibijolbfoekhhl` で、`key` にはストアの公開鍵を入れる。こうすると、手元から読み込んだ拡張機能もストアのものと同じ ID になり、本体の許すオリジン（`allowed_origins` とホストの検査）は一つで足りる。同じ Chrome のプロファイルに同じ ID の拡張機能を二つは入れられないので、手元から読み込んだ拡張機能を試すときは、確認用のプロファイルを使う。ストアへ上げる zip は `tools/release.sh` が作る。アプリに同梱したフォルダから `key` だけを除き、`key` から求めた ID が本体の許す ID と同じことと、拡張機能の版がアプリの版と同じことを確かめる。0.5.0 までは自分で作った鍵の ID（`iaigmcmehiloohcfbcnaldoiimackmbe`）を使っていた。その秘密鍵は残していない。
 
-拡張機能のファイルは、署名した Kagitaba.app の `Contents/Resources/BrowserExtension/` に同梱し、利用者はそこを読み込む。こうすると、本体と拡張機能の版がずれにくい。
+拡張機能のファイルは、署名した Kagitaba.app の `Contents/Resources/BrowserExtension/` にも同梱する。開発と確認では、そのフォルダを手元から読み込む。
 
 ## 本体の設定と登録
 
@@ -220,7 +221,7 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 
 切ると、登録ファイルを消してから、ソケットを閉じ、受け付けた接続と承認を失効させる（「本体の状態と承認の失効」）。登録ファイルを書くのも消すのも、待ち受けのロック（`browser.lock`）を持っているあいだだけにする。ロックを取れなかった二つ目の Kagitaba は、一つ目の登録に触れない。本体を別の場所に移したときは、起動時に登録ファイルのパスを書き直す。本体を終了しても登録ファイルは残し、ホストが `app_unavailable` を返せるようにする。
 
-同じメニューの「Chrome 拡張機能のフォルダを表示」は、アプリに同梱した拡張機能のフォルダのパスと読み込み方を示し、「パスをコピー」と「Finder で開く」を選べるようにする。Chrome のファイルを選ぶ画面は `.app` の中に入れないので、利用者は ⌘⇧G でパスを貼り付けて、そのフォルダを「パッケージ化されていない拡張機能を読み込む」で選ぶ。
+同じメニューの「Chrome ウェブストアで拡張機能を入れる」は、ストアの拡張機能のページを Google Chrome で開く（中継役は Chrome から起動されたときだけ動くので、既定のブラウザがほかのものでも Chrome で開く）。「Chrome 拡張機能のフォルダを表示」は、開発と確認のために、アプリに同梱した拡張機能のフォルダのパスと読み込み方を示し、「パスをコピー」と「Finder で開く」を選べるようにする。Chrome のファイルを選ぶ画面は `.app` の中に入れないので、利用者は ⌘⇧G でパスを貼り付けて、そのフォルダを「パッケージ化されていない拡張機能を読み込む」で選ぶ。
 
 ```json
 {
@@ -236,7 +237,7 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 
 | 置き場所 | 内容 |
 |---|---|
-| `BrowserExtension/` | 拡張機能（`manifest.json`、手順を受け持つ `worker.js`、フォームを調べて入力する `form.js`） |
+| `BrowserExtension/` | 拡張機能（`manifest.json`、手順を受け持つ `worker.js`、フォームを調べて入力する `form.js`、`tools/make-art.sh` で作るアイコンの `icons/`） |
 | `ChromeHost/main.swift` | ネイティブホスト。`Contents/Helpers/kagitaba-chrome-host` に入れる |
 | `Bundle/ChromeHostParent.plist` | ホストの起動制約（親を Google Chrome の本体に限る） |
 | `Sources/BrowserLink.swift` | 本体のソケットと、ホストの登録ファイルの読み書き |

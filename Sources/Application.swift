@@ -45,6 +45,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         command("Kagitaba について", #selector(showAbout), "", in: app)
         app.addItem(.separator())
         command("Chrome 拡張機能と連携する", #selector(toggleBrowserLink), "", in: app)
+        command("Chrome ウェブストアで拡張機能を入れる", #selector(openExtensionStore), "", in: app)
         command("Chrome 拡張機能のフォルダを表示", #selector(revealBrowserExtension), "", in: app)
         app.addItem(.separator())
         app.addItem(withTitle: "Kagitaba を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -136,7 +137,20 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc func toggleBrowserLink() { setBrowserLink(!browserLink.running) }
 
-    /// 手元から読み込む拡張機能のフォルダ（アプリに同梱したもの）の場所と読み込み方を示す。
+    /// Chrome ウェブストアの拡張機能のページを、Google Chrome で開く。中継役は Chrome から起動されたときだけ動くので、
+    /// 既定のブラウザがほかのもの（Safari、Edge など）でも Chrome で開く。
+    @objc func openExtensionStore() {
+        guard let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
+            let alert = NSAlert()
+            alert.messageText = "Google Chrome が見つかりません"
+            alert.informativeText = "Kagitaba の拡張機能は Google Chrome で使います。Chrome を入れてから、もう一度選んでください。"
+            alert.runModal()
+            return
+        }
+        NSWorkspace.shared.open([BrowserExtension.storeURL], withApplicationAt: chrome, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    /// 手元から読み込む拡張機能のフォルダ（アプリに同梱したもの）の場所と読み込み方を示す。開発や確認のための入れ方。
     /// Chrome のファイルを選ぶ画面は .app の中に入れないので、パスを貼り付けて選ぶ方法を案内する。
     @objc func revealBrowserExtension() {
         let folder = Bundle.main.resourceURL!.appendingPathComponent("BrowserExtension", isDirectory: true)
@@ -265,7 +279,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(showAbout) || item.action == #selector(revealBrowserExtension) { return true }   // 秘密を表示しないので、いつでも開ける
+        if [#selector(showAbout), #selector(openExtensionStore), #selector(revealBrowserExtension)].contains(item.action) { return true }   // 秘密を表示しないので、いつでも開ける
         if item.action == #selector(toggleBrowserLink) {
             item.state = browserLink.running ? .on : .off
             return true

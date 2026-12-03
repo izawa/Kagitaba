@@ -2,11 +2,12 @@
   "manifest_version": 3,
   "name": "Kagitaba",
   "description": "Kagitaba の保管庫から、承認した項目のユーザー名とパスワードをログインフォームに入力します。",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "minimum_chrome_version": "121",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAurVPIxEqMcDoDtQbG0qZeJ5FJK+paJy1ql9kT5NOPh49GlzUMjENMoANqDfExee17amWYuTpq9SlwNBtVLvImNnKr0p+RdZpsxBLfnIxMLwrfw/1BFes9LkxsIwRkZXtU/bUZswL+BLaOfvHM/gf4IFz0Id8k5+a/LJxhgA33YMk5BGrbn2FfjTZyadM9MfdEeK/zJk7UFeeff4sIbMf2ZX+priH77HuDa8Xsp0oXyu89otwdXj6h9fJAnTUOMsHhu0LOCW6mHSSBMcM0Pne2safy57ePDwVsJoPmOSSZWmcBT0yybcWLmA0I8rkc5JHG+FvaOV7LwDG3IRrW5aYMQIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu9wpcFAlF2qvhmdLBc65XrukbwqR2pqG90vUtYmntX0X8qAP4KeibhPFR8WXj3HZmmTZJCHHCWiMGMDGrn2sc2neveOVvzPyvJ4Qg6842KsxDG1W69ruiCYdPhtkah0+eI2tmi6OSjUtr8vkWttkJAuZZ9fjcyxAalDGzVWC8xzbzUzFc/i1tA0V5Bg1P16r+chqVNpaQnfWGnFP8gnwOJQdEXH1wgPgQOSBd5kFqqeMgQd5HW59hwoOjtTfCylACZuyi5569qgo7NXhd3ra16Ymq/YH0sxiDbOESoYMQzqYXV8WwK4q4GT+BGbf7gCIQas9cAOtAdqSEwW12eRESQIDAQAB",
   "permissions": ["activeTab", "scripting", "nativeMessaging"],
-  "action": {"default_title": "Kagitaba から入力"},
+  "icons": {"16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"},
+  "action": {"default_title": "Kagitaba から入力", "default_icon": {"16": "icons/16.png", "32": "icons/32.png"}},
   "commands": {"_execute_action": {"suggested_key": {"mac": "Command+Shift+K"}}},
   "background": {"service_worker": "worker.js", "type": "module"}
 }

@@ -243,7 +243,11 @@ open -na "Google Chrome" --args --user-data-dir="$PWD/build/browser-check/profil
   cp ~/Library/Application\ Support/Google/Chrome/NativeMessagingHosts/org.izawa.kagitaba.json build/browser-check/profile/NativeMessagingHosts/
   ```
 
-- [ ] 「Kagitaba」→「Chrome 拡張機能のフォルダを表示」を選び、「パスをコピー」を押す。確認用の Chrome の `chrome://extensions` で「デベロッパー モード」を入れ、「パッケージ化されていない拡張機能を読み込む」を押し、⌘⇧G でパスを貼り付けて選ぶ → 「Kagitaba」が ID `iaigmcmehiloohcfbcnaldoiimackmbe` で入る。
+- [ ] 「Kagitaba」→「Chrome 拡張機能のフォルダを表示」を選び、「パスをコピー」を押す。確認用の Chrome の `chrome://extensions` で「デベロッパー モード」を入れ、「パッケージ化されていない拡張機能を読み込む」を押し、⌘⇧G でパスを貼り付けて選ぶ → 「Kagitaba」が ID `iemkalfkngljmdfljdibijolbfoekhhl`（ウェブストアと同じ ID）で入り、ツールバーと `chrome://extensions` に鍵束のアイコンが出る。
+- [ ] 確認用のプロファイルに写した登録ファイルを見る → `allowed_origins` が `chrome-extension://iemkalfkngljmdfljdibijolbfoekhhl/` の一件だけである。
+- [ ] 「Kagitaba」→「Chrome ウェブストアで拡張機能を入れる」を選ぶ → 既定のブラウザが Safari でも、Google Chrome で `https://chromewebstore.google.com/detail/iemkalfkngljmdfljdibijolbfoekhhl` が開く（拡張機能を公開するまでは、ストアに「見つからない」と出る）。
+- [ ] 拡張機能を公開したあと、手元から読み込んだ拡張機能のない、新しい確認用のプロファイル（`--user-data-dir` を別のディレクトリにし、登録ファイルを写したもの）で、ストアのページから拡張機能を入れる。`https://localhost:8443/` でボタンを押し、「結合試験 甲」を承認する → alice-test が入る。
+- [ ] 0.5.0 で連携を入れていた Mac で、0.6.0 を起動した直後（メニューで連携を切り替える前）に、普段のプロファイルの登録ファイル `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/org.izawa.kagitaba.json` を見る → `allowed_origins` が新しい ID の一件に書き直されている。
 - [ ] `https://localhost:8443/` で「Kagitaba」のボタンを押す → Chrome の前に承認のパネルが出る。宛先は `https://localhost:8443` で、選択肢に「結合試験 甲（alice-test）」と「結合試験 乙（bob-test）」がある。既定のボタンは「キャンセル」である。
 - [ ] Return を押す → パネルが閉じ、フォームには何も入らない。
 - [ ] もう一度ボタンを押し、「結合試験 乙」を選んでマウスで「承認」を押す → ユーザー名に bob-test、パスワードの欄に伏せ字の値が入る。フォームは送信されない。

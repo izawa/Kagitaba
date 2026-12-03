@@ -1,6 +1,6 @@
 # 配布物の作り方
 
-配布用の dmg は `tools/release.sh` で作る。アプリのビルド、Developer ID での署名、dmg の作成と署名、Apple の公証、公証の結果の添付（staple）、確かめまでを行う。GitHub Releases への公開はしない。
+配布用の dmg と、Chrome ウェブストアに上げる拡張機能の zip は `tools/release.sh` で作る。アプリのビルド、Developer ID での署名、dmg の作成と署名、Apple の公証、公証の結果の添付（staple）、確かめまでを行う。GitHub Releases への公開はしない。
 
 ## 前もって要るもの
 
@@ -12,7 +12,7 @@
 
 ## 手順
 
-1. `Bundle/Info.plist` の `CFBundleShortVersionString`（版）を上げてコミットする。ビルド番号（`CFBundleVersion`）は `build.sh` がコミット数を入れ、ビルドしたコミットを `KagitabaCommit` に入れる。どちらも「Kagitaba について」に「版 (ビルド番号, コミット)」の形で出る。コミットしていない変更があると、コミットの後ろに「+」が付く。
+1. `Bundle/Info.plist` の `CFBundleShortVersionString`（版）と、`BrowserExtension/manifest.json` の `version` を同じ版に上げてコミットする。ビルド番号（`CFBundleVersion`）は `build.sh` がコミット数を入れ、ビルドしたコミットを `KagitabaCommit` に入れる。どちらも「Kagitaba について」に「版 (ビルド番号, コミット)」の形で出る。コミットしていない変更があると、コミットの後ろに「+」が付く。
 2. 次のコマンドで、署名した dmg を作り、公証を通す。公証では dmg を Apple に送る。
 
    ```sh
@@ -22,6 +22,7 @@
    公証に提出せずに署名した dmg までを作るときは、`--no-notarize` を付ける。このときも、署名の時刻印のために Apple の時刻印サーバーには接続する。できる dmg の名前の末尾には `-unnotarized` が付く。
 
 3. `build/Kagitaba-<版>-<CPU>.dmg` ができる。最後に表示される SHA-256 を控えておく。確かめ終えるまでは一時的な名前で作るので、途中で失敗しても前に作った dmg は残る。
+4. `build/Kagitaba-extension-<版>.zip` もできる。アプリに同梱した拡張機能から manifest の `key` だけを除いたもので、`key` から求めた ID が本体の許す ID と同じことと、拡張機能の版がアプリの版と同じことを確かめてから作る。Chrome ウェブストアの開発者ダッシュボードで、既存の Kagitaba のアイテムの「パッケージ」から、この zip を新しいパッケージとして上げ、審査に出す。新しいアイテムとして上げると ID が変わるので、そうしない。拡張機能はストアで自動で更新されるので、メッセージの形を変える版では、本体を先に配るなどの順番を決める（[設計書](browser-extension.md)の「メッセージ」）。
 
 アプリはビルドした Mac の CPU（`uname -m`、たとえば `arm64`）向けで、その CPU の Mac でだけ動く。dmg の名前の `<CPU>` はこれを示す。配布するのは Apple シリコンの Mac で作った `arm64` の dmg だけとし、Universal にはしない（2026-12-01 に決めた）。
 
@@ -38,6 +39,7 @@ dmg には、アプリと Applications への別名を置く。アプリの中�
 | `app-icon.svg` | `Bundle/AppIcon.icns` | アプリのアイコン（Dock、Finder） |
 | `document-icon.svg` | `Bundle/DocumentIcon.icns` | Finder で `.age` ファイルに付ける書類のアイコン |
 | `volume-icon.svg` | `Bundle/DMG/VolumeIcon.icns` | dmg をマウントしたときのディスクのアイコン |
+| `app-icon.svg` | `BrowserExtension/icons/` の 16・32・48・128 の PNG | Chrome 拡張機能のアイコン。128 はストアの掲載のアイコンにも使う |
 | `dmg-background.svg` | `Bundle/DMG/background.tiff` | dmg を開いたウインドウの背景（1 倍と 2 倍をまとめたもの） |
 
 書類とディスクのアイコンは、アプリのアイコンを重ねて描く。`.age` は他のアプリも使う拡張子なので、書類のアイコンが Finder に出るかどうかは、その Mac で `.age` を開く既定のアプリによって変わる。

@@ -1,6 +1,7 @@
 #!/bin/bash
 # 配布用の dmg を作る。Developer ID での署名・公証・staple・確かめまでを行う。GitHub Releases への公開はしない。
-#   tools/release.sh                → build/Kagitaba-<版>-<CPU>.dmg を作り、Apple の公証を通す
+#   tools/release.sh                → build/Kagitaba-<版>-<CPU>.dmg を作り、Apple の公証を通す。
+#                                     Chrome ウェブストアに上げる build/Kagitaba-extension-<版>.zip も作る
 #   tools/release.sh --no-notarize  → 署名した build/Kagitaba-<版>-<CPU>-unnotarized.dmg を作るところまで
 #                                     （dmg を公証に提出しない。署名の時刻印のために時刻印サーバーには接続する）
 # CPU はビルドした Mac のもの（arm64 など）で、その CPU の Mac でだけ動く。
@@ -49,10 +50,52 @@ done
 version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")"
 name="Kagitaba-$version-$(uname -m)"
 [[ $notarize == 1 ]] || name="$name-unnotarized"
+
 final="$root/build/$name.dmg"
 # 確かめ終えるまでは一時的な名前で作る。失敗しても、前に作った同じ名前の dmg を消さない
 dmg="$root/build/.$name.partial.dmg"
 trap 'rm -f "$dmg"' EXIT
+
+# Chrome ウェブストアに上げる拡張機能の zip。アプリに同梱したものから作り、manifest の key だけを除く
+# （ID はストアが決め、key はストアの公開鍵なので、手元から読み込むときだけ要る）
+extension="$app/Contents/Resources/BrowserExtension"
+extension_zip="$root/build/Kagitaba-extension-$version.zip"
+echo "▶ $extension_zip を作成"
+key="$(plutil -extract key raw "$extension/manifest.json")"
+key_id="$(base64 -d <<<"$key" | shasum -a 256 | cut -c1-32 | tr 0-9a-f a-p)"
+app_id="$(sed -n 's/^ *static let id = "\([a-p]*\)"$/\1/p' Sources/BrowserIdentity.swift)"
+if [[ "$key_id" != "$app_id" ]]; then
+    echo "manifest の key の ID（$key_id）が、本体の許す ID（$app_id）と違います。" >&2
+    exit 1
+fi
+if [[ "$(plutil -extract version raw "$extension/manifest.json")" != "$version" ]]; then
+    echo "拡張機能の版が、アプリの版（$version）と違います。" >&2
+    exit 1
+fi
+stage="$(mktemp -d)"
+trap 'rm -f "$dmg"; rm -rf "$stage"' EXIT
+# 決めたファイルだけを入れる（git が無視する手元のファイルが、同梱のフォルダに紛れていても上げない）
+files=(manifest.json worker.js form.js icons/16.png icons/32.png icons/48.png icons/128.png)
+mkdir "$stage/icons"
+for file in "${files[@]}"; do
+    [[ -f "$extension/$file" ]] || { echo "拡張機能に $file がありません。" >&2; exit 1; }
+    cp "$extension/$file" "$stage/$file"
+done
+plutil -remove key "$stage/manifest.json"
+# 確かめ終えるまでは一時的な名前で作る。失敗しても、前に作った同じ名前の zip を消さない
+partial_zip="$root/build/.Kagitaba-extension-$version.partial.zip"
+trap 'rm -f "$dmg" "$partial_zip"; rm -rf "$stage"' EXIT
+rm -f "$partial_zip"
+(cd "$stage" && zip -X -q "$partial_zip" "${files[@]}")
+# zip の中の manifest を取り出し、読めること、版が合うこと、key がないことを確かめてから置き換える
+unzip -p "$partial_zip" manifest.json > "$stage/packaged-manifest.json"
+if [[ "$(plutil -extract version raw "$stage/packaged-manifest.json")" != "$version" ]]; then
+    echo "zip の manifest の版が、アプリの版（$version）と違います。" >&2
+    exit 1
+fi
+plutil -extract key raw "$stage/packaged-manifest.json" >/dev/null 2>&1 && { echo "zip の manifest に key が残っています。" >&2; exit 1; }
+mv -f "$partial_zip" "$extension_zip"
+unzip -l "$extension_zip"
 
 echo "▶ $final を作成"
 tools/make-dmg.sh "$app" "$dmg" "Kagitaba $version"
