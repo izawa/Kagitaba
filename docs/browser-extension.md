@@ -195,18 +195,18 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 {
   "manifest_version": 3,
   "name": "Kagitaba",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "minimum_chrome_version": "121",
   "key": "<ウェブストアの公開鍵を Base64 で1行にしたもの>",
   "icons": {"16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"},
   "permissions": ["activeTab", "scripting", "nativeMessaging"],
   "action": {"default_title": "Kagitaba から入力", "default_icon": {"16": "icons/16.png", "32": "icons/32.png"}},
-  "commands": {"_execute_action": {"suggested_key": {"mac": "Command+Shift+K"}}},
+  "commands": {"_execute_action": {"suggested_key": {"default": "Ctrl+Shift+K", "mac": "Command+Shift+K"}}},
   "background": {"service_worker": "worker.js", "type": "module"}
 }
 ```
 
-`host_permissions`、`tabs`、`storage`、常駐のコンテンツスクリプトは使わない。ボタンを押したタブにだけ、`activeTab` と `scripting` でスクリプトを入れる。注入先を文書の ID で指定する機能と、注入の結果に文書の ID が入る機能は Chrome 106 から、祖先の透明化まで含めて欄が見えるかを判定する `checkVisibility` の `opacityProperty` は Chrome 121 からなので、121 を下限とする。ポップアップは作らず、ボタンとショートカットのどちらも `chrome.action.onClicked` で受ける。ショートカットはほかの拡張機能と重なると割り当てられないので、`chrome://extensions/shortcuts` で変えられる。拡張機能には、ほかの拡張機能やページからのメッセージを受ける口を作らない。
+`host_permissions`、`tabs`、`storage`、常駐のコンテンツスクリプトは使わない。ボタンを押したタブにだけ、`activeTab` と `scripting` でスクリプトを入れる。注入先を文書の ID で指定する機能と、注入の結果に文書の ID が入る機能は Chrome 106 から、祖先の透明化まで含めて欄が見えるかを判定する `checkVisibility` の `opacityProperty` は Chrome 121 からなので、121 を下限とする。ポップアップは作らず、ボタンとショートカットのどちらも `chrome.action.onClicked` で受ける。ショートカットはほかの拡張機能と重なると割り当てられないので、`chrome://extensions/shortcuts` で変えられる。ショートカットには `mac` のほかに `default` も書く。Chrome は、`suggested_key` を OS ごとに書いたときに、動いている OS のキーも `default` もなければ manifest を不正として扱い、拡張機能を入れない。0.6.0 は `mac` だけを書いていたので、ウェブストアの Linux での自動インストールの試験に落ちた。拡張機能には、ほかの拡張機能やページからのメッセージを受ける口を作らない。
 
 拡張機能は、Chrome ウェブストアで限定公開（検索や一覧に出ず、ページの URL を知る人だけが入れられる）で配る。ID はストアが決めた `iemkalfkngljmdfljdibijolbfoekhhl` で、`key` にはストアの公開鍵を入れる。こうすると、手元から読み込んだ拡張機能もストアのものと同じ ID になり、本体の許すオリジン（`allowed_origins` とホストの検査）は一つで足りる。同じ Chrome のプロファイルに同じ ID の拡張機能を二つは入れられないので、手元から読み込んだ拡張機能を試すときは、確認用のプロファイルを使う。ストアへ上げる zip は `tools/release.sh` が作る。アプリに同梱したフォルダから `key` だけを除き、`key` から求めた ID が本体の許す ID と同じことと、拡張機能の版がアプリの版と同じことを確かめる。0.5.0 までは自分で作った鍵の ID（`iaigmcmehiloohcfbcnaldoiimackmbe`）を使っていた。その秘密鍵は残していない。
 

@@ -72,6 +72,11 @@ if [[ "$(plutil -extract version raw "$extension/manifest.json")" != "$version" 
     echo "拡張機能の版が、アプリの版（$version）と違います。" >&2
     exit 1
 fi
+# Chrome は、動いている OS のキーも default もないショートカットの指定を不正として扱う（ストアの Linux での試験に落ちる）
+if ! plutil -extract commands._execute_action.suggested_key.default raw "$extension/manifest.json" >/dev/null 2>&1; then
+    echo "拡張機能のショートカットに default がありません。" >&2
+    exit 1
+fi
 stage="$(mktemp -d)"
 trap 'rm -f "$dmg"; rm -rf "$stage"' EXIT
 # 決めたファイルだけを入れる（git が無視する手元のファイルが、同梱のフォルダに紛れていても上げない）
