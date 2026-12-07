@@ -55,6 +55,7 @@ extension RoundTrip {
         let session = VaultSession(biometrics: fake.gate)
         func settle() async throws { while session.busy { try await Task.sleep(for: .milliseconds(10)) } }
         func hideWithEdit() throws {
+            session.selectFirstItem()
             session.startEdit()
             guard let draft = session.draft else { fatalError("編集開始") }
             try session.apply(draft, .init(title: "指紋の試験の編集"))

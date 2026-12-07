@@ -147,6 +147,7 @@ extension RoundTrip {
         session.unlock(password)
         try await settle()
         require(session.document != nil && fake.writes == writes && asked.isEmpty && fake.records[file.path]?.passphrase == fresh.passphrase, "期限内の登録を黙って包み直した")
+        session.selectFirstItem()
         session.startEdit()
         try session.apply(session.draft!, .init(title: "登録の試験の編集"))
         session.requestAutoLock()

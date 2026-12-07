@@ -55,6 +55,7 @@ extension RoundTrip {
 
         session.unlock(password)
         try await settle()
+        session.selectFirstItem()
         session.startEdit()
         guard let draft = session.draft else { fatalError("編集開始") }
         draft.title = "入力途中の題名"

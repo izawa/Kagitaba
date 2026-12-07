@@ -160,6 +160,7 @@ extension RoundTrip {
         require(!session.changingPassphrase && !session.busy, "ロック中に変更を開始")
         session.unlock(password)
         try await waitForSaveOrUnlock(session)
+        require(session.selection == nil, "開いた直後に項目を選んだ")
         require(session.canChangePassphrase, "解除後に変更できない")
         session.beginPassphraseChange()
         for (candidate, confirmation) in [("", ""), (password, password), ("é", "e\u{301}"), ("片方", "他方")] {
@@ -169,6 +170,7 @@ extension RoundTrip {
         session.cancelPassphraseChange()
         require(try VaultFile.read(file) == original, "キャンセル時に書き込み")
 
+        session.selectFirstItem()
         session.startEdit()
         guard let draft = session.draft else { fatalError("編集開始") }
         session.beginPassphraseChange()
@@ -216,7 +218,7 @@ extension RoundTrip {
         session.lock()
         session.unlock(replacement)
         try await waitForSaveOrUnlock(session)
-        require(session.current?.title == "変更後の通常保存", "新しいパスフレーズで再読込")
+        require(session.document?.entries.first { $0.id == finalDraft.row }?.title == "変更後の通常保存", "新しいパスフレーズで再読込")
         session.lock()
 
         // ファイルを実際に置換し、ディレクトリ同期だけが失敗した場合の戻り値を再現する。
@@ -232,6 +234,7 @@ extension RoundTrip {
         durability.changePassphrase(finalPassword, confirmation: finalPassword)
         try await waitForSaveOrUnlock(durability)
         require(durability.dirty && durability.message?.contains("ディスクとの同期に失敗") == true, "置換後の同期警告")
+        durability.selectFirstItem()
         durability.startEdit()
         guard let retryDraft = durability.draft else { fatalError("同期警告後の編集開始") }
         try durability.apply(retryDraft, .init(title: "同期警告後の編集"))
@@ -261,4 +264,9 @@ extension RoundTrip {
         require(before.count == after.count && zip(before, after).filter { $0 != $1 }.count == 1, "編集した行以外の保持")
         print("AgileDump の出力を開き、編集して保存できることを確認しました。")
     }
+}
+
+extension VaultSession {
+    /// 保管庫を開いた直後は項目を選ばないので、項目を使う試験では、先に「項目」の先頭を選ぶ。
+    func selectFirstItem() { selection = document?.entries.first(where: { $0.shelf == .items })?.id }
 }

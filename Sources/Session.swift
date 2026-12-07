@@ -318,7 +318,7 @@ final class VaultSession: ObservableObject {
                 version = digest
                 key = secret
                 resumeKey = resume
-                selection = loaded.entries.first(where: { $0.shelf == .items })?.id
+                selection = nil   // 開いた直後は項目を選ばず、どの項目の中身も見せない
                 if typed {
                     confirmTypedPassphrase()
                 } else {
