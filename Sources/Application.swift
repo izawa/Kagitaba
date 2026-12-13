@@ -35,11 +35,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
             "NSQuitAlwaysKeepsWindows": false,
-            "NSAutomaticSpellingCorrectionEnabled": false,
-            "NSAutomaticQuoteSubstitutionEnabled": false,
-            "NSAutomaticDashSubstitutionEnabled": false,
             Self.browserLinkKey: false
         ])
+        // パスワードや鍵の値を書き換えないよう、自動の修正と置換を切る。既定値として登録するだけでは、
+        // システム設定で「スマート引用符とスマートダッシュを使用」を入れた利用者の設定が優先されるので、アプリの設定に書く。
+        for key in ["NSAutomaticSpellingCorrectionEnabled", "NSAutomaticQuoteSubstitutionEnabled",
+                    "NSAutomaticDashSubstitutionEnabled", "NSAutomaticTextReplacementEnabled"] {
+            UserDefaults.standard.set(false, forKey: key)
+        }
         let menu = NSMenu()
         let app = submenu("Kagitaba", in: menu)
         command("Kagitaba について", #selector(showAbout), "", in: app)

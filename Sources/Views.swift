@@ -298,8 +298,12 @@ private struct EntryView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(field.label).font(.caption).foregroundStyle(.secondary)
-                                    if revealed { Text(verbatim: field.value.isEmpty ? "（空欄）" : field.value) }
-                                    else { Text("••••••••").accessibilityLabel("非表示") }
+                                    if !revealed { Text("••••••••").accessibilityLabel("非表示") }
+                                    else if field.multiline && !field.value.isEmpty {
+                                        // 鍵や復旧コードのような長い値は、改行を保って等幅で出す。長ければ詳細全体のスクロールで読む。
+                                        Text(verbatim: field.value).font(.system(.body, design: .monospaced))
+                                    }
+                                    else { Text(verbatim: field.value.isEmpty ? "（空欄）" : field.value) }
                                 }
                                 Spacer()
                                 copyButton(field.value)
@@ -377,17 +381,28 @@ private struct EditorView: View {
                             } else {
                                 Text(field.label).font(.caption).foregroundStyle(.secondary)
                             }
-                            HStack {
+                            if field.multiline {
+                                // 複数行の欄は、値を表示しているときだけ編集できる（伏せたまま書き換えると、改行や中身を確かめられない）。
                                 if draft.reveal {
-                                    TextField(field.label, text: $field.value, axis: .vertical).lineLimit(1...8).textFieldStyle(.roundedBorder)
+                                    TextEditor(text: $field.value).font(.system(.body, design: .monospaced))
+                                        .frame(height: 140).border(.quaternary).accessibilityLabel(field.label)
                                 } else {
-                                    SecureField(field.label, text: $field.value).textFieldStyle(.roundedBorder)
+                                    Text(field.value.isEmpty ? "（空欄）　「値を表示して編集」を入れると編集できます。" : "••••••••　「値を表示して編集」を入れると編集できます。")
+                                        .foregroundStyle(.secondary)
                                 }
-                                if field.canGeneratePassword {
-                                    Button("生成…") { generatingFor = field.id }
-                                        .popover(isPresented: Binding(get: { generatingFor == field.id }, set: { if !$0 { generatingFor = nil } })) {
-                                            PasswordGeneratorView { field.value = $0; generatingFor = nil }
-                                        }
+                            } else {
+                                HStack {
+                                    if draft.reveal {
+                                        TextField(field.label, text: $field.value, axis: .vertical).lineLimit(1...8).textFieldStyle(.roundedBorder)
+                                    } else {
+                                        SecureField(field.label, text: $field.value).textFieldStyle(.roundedBorder)
+                                    }
+                                    if field.canGeneratePassword {
+                                        Button("生成…") { generatingFor = field.id }
+                                            .popover(isPresented: Binding(get: { generatingFor == field.id }, set: { if !$0 { generatingFor = nil } })) {
+                                                PasswordGeneratorView { field.value = $0; generatingFor = nil }
+                                            }
+                                    }
                                 }
                             }
                         }

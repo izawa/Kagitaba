@@ -22,6 +22,8 @@ struct VaultField: Identifiable {
     var id: [String] { path }
 
     var isNew: Bool { newKey != nil }
+    /// 複数行で表示・編集する欄か。いまはノート（notesPlain）だけ。
+    var multiline: Bool { path == ["notesPlain"] }
     /// 欄のオブジェクトのパス（値のパスから末尾の "v" を除いたもの）。名前の変更と削除で使う。
     var objectPath: [String] { Array(path.dropLast()) }
     var changed: Bool { !original.utf8.elementsEqual(value.utf8) }

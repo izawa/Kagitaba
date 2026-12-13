@@ -30,6 +30,7 @@ extension RoundTrip {
             require(fields.map(\.label) == expected[template]!.1, "\(template.name)の欄")
             require(fields.filter(\.canGeneratePassword).map(\.label) == (template == .login || template == .wireless ? ["パスワード"] : []), "\(template.name)の生成ボタン")
             require(!fields.contains(where: \.custom), "\(template.name)の雛形の欄は追加した欄ではない")
+            require(fields.filter(\.multiline).map(\.label) == ["ノート"], "\(template.name)の複数行の欄はノートだけ")
         }
 
         // 元データの種類は vault_category より優先し、墓標は食い違う vault_category があっても読み取り専用。
