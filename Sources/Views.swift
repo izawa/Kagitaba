@@ -409,6 +409,7 @@ private struct EditorView: View {
                         Menu("欄を追加") {
                             Button("テキストの欄") { draft.addField(concealed: false) }
                             Button("伏せ字の欄") { draft.addField(concealed: true) }
+                            Button("複数行のテキストの欄") { draft.addField(concealed: false, multiline: true) }
                         }.fixedSize()
                     }
                 }

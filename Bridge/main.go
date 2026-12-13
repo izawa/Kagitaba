@@ -148,6 +148,7 @@ type fieldAdd struct {
 	Key       string `json:"key"`
 	Label     string `json:"label"`
 	Concealed bool   `json:"concealed"`
+	Multiline bool   `json:"multiline"`
 	Value     string `json:"value"`
 }
 
@@ -265,7 +266,12 @@ func restructure(raw json.RawMessage, renames []fieldRename, removes [][]string,
 		if add.Concealed {
 			kind = "concealed"
 		}
-		field, err := json.Marshal(map[string]string{"k": kind, "n": customPrefix + add.Key, "t": add.Label, "v": add.Value})
+		obj := map[string]any{"k": kind, "n": customPrefix + add.Key, "t": add.Label, "v": add.Value}
+		if add.Multiline {
+			// 1Password と同じ属性で、複数行の欄であることを残す。
+			obj["a"] = map[string]string{"multiline": "yes"}
+		}
+		field, err := json.Marshal(obj)
 		if err != nil {
 			return nil, -1, err
 		}

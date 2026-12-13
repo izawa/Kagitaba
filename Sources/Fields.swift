@@ -19,18 +19,18 @@ struct VaultField: Identifiable {
     var custom = false
     /// 伏せ字の欄か（追加するときに選ぶ）。
     var concealed = false
+    /// 複数行で表示・編集する欄か。ノート、複数行の印（a.multiline）のある欄、改行を含む値の欄が当たる（パスワードの欄は除く）。
+    var multiline = false
     var id: [String] { path }
 
     var isNew: Bool { newKey != nil }
-    /// 複数行で表示・編集する欄か。いまはノート（notesPlain）だけ。
-    var multiline: Bool { path == ["notesPlain"] }
     /// 欄のオブジェクトのパス（値のパスから末尾の "v" を除いたもの）。名前の変更と削除で使う。
     var objectPath: [String] { Array(path.dropLast()) }
     var changed: Bool { !original.utf8.elementsEqual(value.utf8) }
     var renamed: Bool { !originalLabel.utf8.elementsEqual(label.utf8) }
 
     init(path: [String], label: String, original: String, value: String, canGeneratePassword: Bool = false, custom: Bool = false,
-         concealed: Bool = false, newKey: String? = nil) {
+         concealed: Bool = false, multiline: Bool = false, newKey: String? = nil) {
         self.path = path
         self.newKey = newKey
         originalLabel = label
@@ -40,23 +40,31 @@ struct VaultField: Identifiable {
         self.canGeneratePassword = canGeneratePassword
         self.custom = custom
         self.concealed = concealed
+        self.multiline = multiline
     }
 
     /// 下書きに足す新しい欄。
-    static func new(concealed: Bool) -> VaultField {
+    static func new(concealed: Bool, multiline: Bool = false) -> VaultField {
         let key = UUID().uuidString
         // パスは id にだけ使う。JSON のキーにはならない文字（改行）を含めて、既存の欄のパスと重ならないようにする。
-        return VaultField(path: ["\n新しい欄", key], label: concealed ? "新しい伏せ字の欄" : "新しい欄", original: "", value: "",
-                          custom: true, concealed: concealed, newKey: key)
+        let label = multiline ? "新しい複数行の欄" : concealed ? "新しい伏せ字の欄" : "新しい欄"
+        return VaultField(path: ["\n新しい欄", key], label: label, original: "", value: "",
+                          custom: true, concealed: concealed, multiline: multiline, newKey: key)
     }
 
     static func read(_ details: String) -> [VaultField] {
         guard let root = try? JSONSerialization.jsonObject(with: Data(details.utf8)) as? [String: Any] else { return [] }
         var result = [VaultField]()
-        func append(_ path: [String], _ label: String, _ value: Any?, password: Bool = false, custom: Bool = false, concealed: Bool = false) {
+        /// 1Password の複数行の印（a.multiline が yes）があるか。
+        func marked(_ field: [String: Any]) -> Bool { (field["a"] as? [String: Any])?["multiline"] as? String == "yes" }
+        func append(_ path: [String], _ label: String, _ value: Any?, password: Bool = false, custom: Bool = false, concealed: Bool = false,
+                    marked: Bool = false) {
             if let text = value as? String {
+                // 移行した欄でも、改行を含む値は複数行で見せる。判定は読んだときだけ行い、改行を消しても編集中は切り替えない。
+                // パスワードの欄は、生成ボタンを使えるよう1行のままにする。
+                let multiline = !password && (marked || path == ["notesPlain"] || text.contains(where: \.isNewline))
                 result.append(VaultField(path: path, label: label, original: text, value: text, canGeneratePassword: password,
-                                         custom: custom, concealed: concealed))
+                                         custom: custom, concealed: concealed, multiline: multiline))
             }
         }
         for (i, element) in (root["fields"] as? [Any] ?? []).enumerated() {
@@ -68,24 +76,30 @@ struct VaultField: Identifiable {
             let designation = field["designation"] as? String ?? ""
             let name = field["name"] as? String ?? ""
             let password = designation.isEmpty ? (name == "password" || (field["type"] as? String == "P" && name != "username")) : designation == "password"
-            append(["fields", String(i), "value"], label.isEmpty ? "フィールド \(i+1)" : label, field["value"], password: password)
+            append(["fields", String(i), "value"], label.isEmpty ? "フィールド \(i+1)" : label, field["value"], password: password,
+                   marked: marked(field))
         }
-        for (i, element) in (root["sections"] as? [Any] ?? []).enumerated() {
-            guard let section = element as? [String: Any] else { continue }
-            let customSection = section["name"] as? String == Self.customSection
-            for (j, element) in (section["fields"] as? [Any] ?? []).enumerated() {
-                guard let field = element as? [String: Any] else { continue }
-                let title = field["t"] as? String ?? field["n"] as? String ?? "フィールド \(j+1)"
-                let concealed = field["k"] as? String == "concealed"
-                // 伏せ字の欄（k: concealed）でも PIN などがあるので、内部名が password のものに限る。
-                let password = concealed && field["n"] as? String == "password"
-                let custom = customSection && (field["n"] as? String)?.hasPrefix(Self.customPrefix) == true
-                append(["sections", String(i), "fields", String(j), "v"], title, field["v"], password: password, custom: custom, concealed: concealed)
+        // 追加した欄の節は、ノートなどの直下の欄のあとに読む（編集で足した欄が末尾に入るので、保存の前後で並びを変えない）。
+        let sections = (root["sections"] as? [Any] ?? []).enumerated().compactMap { i, element in (element as? [String: Any]).map { (i, $0) } }
+        func appendSections(custom customSection: Bool) {
+            for (i, section) in sections where (section["name"] as? String == Self.customSection) == customSection {
+                for (j, element) in (section["fields"] as? [Any] ?? []).enumerated() {
+                    guard let field = element as? [String: Any] else { continue }
+                    let title = field["t"] as? String ?? field["n"] as? String ?? "フィールド \(j+1)"
+                    let concealed = field["k"] as? String == "concealed"
+                    // 伏せ字の欄（k: concealed）でも PIN などがあるので、内部名が password のものに限る。
+                    let password = concealed && field["n"] as? String == "password"
+                    let custom = customSection && (field["n"] as? String)?.hasPrefix(Self.customPrefix) == true
+                    append(["sections", String(i), "fields", String(j), "v"], title, field["v"], password: password, custom: custom, concealed: concealed,
+                           marked: marked(field))
+                }
             }
         }
+        appendSections(custom: false)
         for key in root.keys.sorted() {
             append([key], key == "notesPlain" ? "ノート" : key, root[key])
         }
+        appendSections(custom: true)
         return result
     }
 }

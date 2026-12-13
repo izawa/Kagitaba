@@ -145,7 +145,7 @@ struct VaultDocument {
     /// Kagitaba で追加した欄の名前の変更。path は欄のオブジェクトのパス（["sections", 節, "fields", 欄]）。
     struct FieldRename: Encodable { let path: [String]; let label: String }
     /// 欄の追加。Kagitaba で追加した欄の節に入る。
-    struct FieldAdd: Encodable { let key: String; let label: String; let concealed: Bool; let value: String }
+    struct FieldAdd: Encodable { let key: String; let label: String; let concealed: Bool; var multiline = false; let value: String }
     struct Change: Encodable {
         var fields: [StringEdit]? = nil
         var title: String? = nil

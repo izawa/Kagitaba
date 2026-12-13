@@ -43,8 +43,8 @@ final class Draft: ObservableObject, Identifiable {
     /// ログイン先を変えたときだけ書く（壊れた vault_login_origins の項目では一覧が空で、変えられない）。
     private var changedLoginOrigins: [String]? { loginOrigins == originalLoginOrigins ? nil : loginOrigins }
 
-    func addField(concealed: Bool) {
-        fields.append(.new(concealed: concealed))
+    func addField(concealed: Bool, multiline: Bool = false) {
+        fields.append(.new(concealed: concealed, multiline: multiline))
     }
 
     /// 追加した欄を消す。まだ保存していない欄は下書きから消すだけ。
@@ -65,7 +65,7 @@ final class Draft: ObservableObject, Identifiable {
         if rawMode { return .init(title: title, website: changedWebsite, details: raw, loginOrigins: changedLoginOrigins) }
         let existing = fields.filter { !$0.isNew }
         let added = fields.compactMap { field in field.newKey.map { (field, $0) } }.map { field, key in
-            VaultDocument.FieldAdd(key: key, label: field.label.trimmingCharacters(in: .whitespacesAndNewlines), concealed: field.concealed, value: field.value)
+            VaultDocument.FieldAdd(key: key, label: field.label.trimmingCharacters(in: .whitespacesAndNewlines), concealed: field.concealed, multiline: field.multiline, value: field.value)
         }
         let renamed = existing.filter { $0.custom && $0.renamed }.map {
             VaultDocument.FieldRename(path: $0.objectPath, label: $0.label.trimmingCharacters(in: .whitespacesAndNewlines))

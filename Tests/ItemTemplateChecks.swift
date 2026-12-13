@@ -67,7 +67,41 @@ extension RoundTrip {
         var fresh = try document([#"{"kind":"item","status":"recovered","id":"F","source_base64":"\#(migrated)","details":{"notesPlain":"メモ"}}"#])
         try fresh.change(fresh.entries[0].id, .init(add: [.init(key: "a", label: "足した欄", concealed: false, value: "値")]))
         let freshFields = VaultField.read(try fresh.details(fresh.entries[0].id))
-        require(freshFields.contains { $0.custom && $0.label == "足した欄" && $0.value == "値" } && freshFields.contains { $0.label == "ノート" }, "節を作って足す")
+        require(freshFields.map(\.label) == ["ノート", "足した欄"] && freshFields[1].custom && freshFields[1].value == "値", "節を作って足し、ノートのあとに並べる")
+
+        // 複数行の欄は a.multiline の印で残す。空や1行の値でも印は残り、改名やほかの欄の削除のあとも同じ欄に残る。
+        var keys = try document([#"{"kind":"item","status":"recovered","id":"K","details":{"notesPlain":""}}"#])
+        let keysDraft = Draft(row: keys.entries[0].id, title: "鍵", website: "", details: try keys.details(keys.entries[0].id), rawMode: false)
+        keysDraft.addField(concealed: false)
+        keysDraft.addField(concealed: false, multiline: true)
+        keysDraft.addField(concealed: false, multiline: true)
+        keysDraft.fields[keysDraft.fields.count - 3].label = "コメント"
+        keysDraft.fields[keysDraft.fields.count - 2].label = "公開鍵"
+        keysDraft.fields[keysDraft.fields.count - 2].value = "ssh-ed25519 AAAA"
+        keysDraft.fields[keysDraft.fields.count - 1].label = "秘密鍵"
+        require(keysDraft.changes.add?.map(\.multiline) == [false, true, true], "下書きから複数行の指定を渡す")
+        try keys.change(keys.entries[0].id, keysDraft.changes)
+        keys = try reload(keys)
+        var keyFields = VaultField.read(try keys.details(keys.entries[0].id)).filter(\.custom)
+        require(keyFields.map(\.label) == ["コメント", "公開鍵", "秘密鍵"] && keyFields.map(\.multiline) == [false, true, true], "空や1行でも複数行の印が残る")
+        let keySection = (try details(keys, keys.entries[0].id)["sections"] as! [[String: Any]])[0]["fields"] as! [[String: Any]]
+        require(keySection.map { $0["a"] as? [String: String] } == [nil, ["multiline": "yes"], ["multiline": "yes"]]
+                && keySection.allSatisfy { $0["k"] as? String == "string" }, "1Password と同じ属性で、テキストの欄として書く")
+        let pem = "-----BEGIN KEY-----\r\nAAAA\n\n-----END KEY-----\n"
+        try keys.change(keys.entries[0].id, .init(fields: [.init(path: keyFields[2].path, value: pem)],
+                                                  rename: [.init(path: keyFields[2].objectPath, label: "秘密鍵（新）")],
+                                                  remove: [keyFields[0].objectPath]))
+        keys = try reload(keys)
+        keyFields = VaultField.read(try keys.details(keys.entries[0].id)).filter(\.custom)
+        require(keyFields.map(\.label) == ["公開鍵", "秘密鍵（新）"] && keyFields.allSatisfy(\.multiline), "改名と隣の欄の削除のあとも印が残る")
+        require(Array(keyFields[1].value.utf8) == Array(pem.utf8), "改行の種類と空行と末尾の改行を保つ")
+        // 改行を含む値でも複数行に見えるので、印そのものを保存済みの JSON で確かめる。
+        let keptSection = (try details(keys, keys.entries[0].id)["sections"] as! [[String: Any]])[0]["fields"] as! [[String: Any]]
+        require(keptSection.map { $0["a"] as? [String: String] } == [["multiline": "yes"], ["multiline": "yes"]], "値の変更と改名と削除のあとも属性が残る")
+
+        // 移行した欄は、印か改行があれば複数行で見せる。パスワードの欄は改行があっても1行のまま（生成ボタンを使う）。
+        let migratedFields = VaultField.read(#"{"fields":[{"designation":"password","value":"a\nb"},{"name":"memo","value":"","a":{"multiline":"yes"}}],"sections":[{"name":"s","fields":[{"k":"string","n":"x","t":"印だけ","v":"1行","a":{"multiline":"yes","other":"keep"}},{"k":"concealed","n":"y","t":"改行だけ","v":"1\n2"},{"k":"string","n":"z","t":"どちらもない","v":"1行"}]}]}"#)
+        require(migratedFields.map(\.label) == ["パスワード", "memo", "印だけ", "改行だけ", "どちらもない"] && migratedFields.map(\.multiline) == [false, true, true, true, false], "移行した欄の複数行の判定")
 
         // 不正な操作では、元の行を丸ごと残す。
         let before = try structured.serialized()
