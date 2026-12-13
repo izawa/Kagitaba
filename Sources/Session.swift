@@ -555,7 +555,12 @@ final class VaultSession: ObservableObject {
             autoLockRequested = true
             screenLocked = document != nil
         } else if dirty || draft != nil {
-            NSApp?.keyWindow?.makeFirstResponder(nil)
+            // 編集中の欄の値を下書きに確定させる。更新のウインドウなどが前にあっても、すべてのウインドウで確定させる。
+            // 取り消しの履歴は消す（下書きは残す）。
+            for window in NSApp?.windows ?? [] {
+                window.makeFirstResponder(nil)
+                window.undoManager?.removeAllActions()
+            }
             screenLocked = true
         } else {
             // パスフレーズの変更結果など、秘密を含まない処理結果はロック後も残す。
@@ -816,8 +821,11 @@ final class VaultSession: ObservableObject {
         autoLockRequested = false
         changingPassphrase = false
         creatingVault = false
-        NSApp?.keyWindow?.makeFirstResponder(nil)
-        NSApp?.keyWindow?.undoManager?.removeAllActions()
+        // 秘密を含みうる編集と取り消しの履歴を消す。前にあるウインドウだけでなく、すべてのウインドウで消す。
+        for window in NSApp?.windows ?? [] {
+            window.makeFirstResponder(nil)
+            window.undoManager?.removeAllActions()
+        }
         key.resetBytes(in: 0..<key.count)
         key = Data()
         passphraseVerifiedAt = nil
