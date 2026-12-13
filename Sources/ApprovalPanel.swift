@@ -165,7 +165,7 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) { disarm() }
 
     private var intro: [NSView] {
-        [label("Chrome のページに入力しようとしています。自分で Kagitaba のボタンを押した直後で、下のオリジンが Chrome のアドレスバーと同じでなければ、キャンセルしてください。"),
+        [label("Chrome のページに入力しようとしています。自分で Kagitaba のボタンを押した直後でないときや、下のアドレスと Chrome のアドレスバーがドメインとポート番号まで同じでないときは、キャンセルしてください。"),
          label(request.origin.text, bold: true)]
     }
 
@@ -177,11 +177,11 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         let cancel = button("キャンセル", #selector(cancelPressed), isDefault: true)
         guard !request.candidates.isEmpty else {
             rows.append(label(request.suggested.isEmpty
-                ? "このオリジンに一致する項目はありません。正規のログイン先だと確かめられたときは、既存の項目にこのオリジンを加えるか、このオリジンをウェブサイトにした新しい項目を作れます。"
-                : "移行元のデータのウェブサイトがこのオリジンに一致する項目があります。移行元のウェブサイトは改ざんされていないことを確かめられないので、そのままでは入力しません。正規のログイン先だと確かめられたときは、「既存の項目に加える…」でその項目に加えてください。"))
+                ? "このアドレスに一致する項目はありません。正規のログイン先だと確かめられたときは、既存の項目にこのアドレスを加えるか、このアドレスをウェブサイトにした新しい項目を作れます。"
+                : "1Password からデータ移行した項目に、ウェブサイトがこのアドレスと同じものがあります。データ移行したままのログイン情報は、偽のサイトに入力してしまわないよう、自分で加えるまでは入力の候補に出しません。その項目で入力したいときは、「既存の項目に加える…」で候補に加えてから、Chrome でもう一度 Kagitaba のボタンを押してください。"))
             let adding = armedButton("既存の項目に加える…", #selector(showAdding))
             let creating = armedButton("新しい項目を作る…", #selector(createPressed))
-            return layout(rows, buttons: [cancel, adding, creating, button("オリジンをコピー", #selector(copyOrigin))], armable: [adding, creating])
+            return layout(rows, buttons: [cancel, adding, creating, button("アドレスをコピー", #selector(copyOrigin))], armable: [adding, creating])
         }
         switch request.fields {
         case .both: break
@@ -201,7 +201,7 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         let creating = armedButton("新しい項目を作る…", #selector(createPressed))
         guard !request.suggested.isEmpty else { return layout(rows, buttons: [cancel, approve, creating], armable: [approve, creating]) }
         // 同じサイトの移行した項目で、まだ確かめていないものがあれば、加えられるようにする。
-        rows.append(label("ほかに、移行元のデータのウェブサイトがこのオリジンに一致する項目があります。正規のログイン先だと確かめられたときは、「既存の項目に加える…」で加えられます。"))
+        rows.append(label("候補にない別のアカウントで入力したいときは、「既存の項目に加える…」を押してください。1Password からデータ移行した項目のうち、ウェブサイトがこのアドレスと同じものを、入力の候補に加えられます。データ移行したままのログイン情報は、偽のサイトに入力してしまわないよう、自分で加えるまでは候補に出しません。"))
         let adding = armedButton("既存の項目に加える…", #selector(showAdding))
         layout(rows, buttons: [cancel, approve, adding, creating], armable: [approve, adding, creating])
     }
@@ -226,7 +226,7 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         target = list
         let detail = label("", lines: 2)
         targetDetail = detail
-        let rows: [NSView] = [label("次のオリジンを、選んだ項目のログイン先に加えます。オリジンが Chrome のアドレスバーと同じで、そのアカウントの正規のログイン先だと確かめてください。"),
+        let rows: [NSView] = [label("次のアドレスを、選んだ項目のログイン先に加えます。アドレスが Chrome のアドレスバーとドメインとポート番号まで同じで、そのアカウントの正規のログイン先だと確かめてください。"),
                               label(request.origin.text, bold: true), search, list, detail]
         let add = armedButton("加える", #selector(addPressed))
         addButton = add
