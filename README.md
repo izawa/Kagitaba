@@ -4,7 +4,7 @@ Kagitaba は、age で暗号化した保管庫を開き、項目を閲覧・追�
 
 ## インストール
 
-配布用の dmg（`Kagitaba-<版>-<CPU>.dmg`）を開き、Kagitaba を Applications へドラッグします。dmg は Developer ID で署名し、Apple の公証を通したものです。配布する dmg は Apple シリコンの Mac（`arm64`）向けで、macOS 14 以降で動きます。Intel の Mac には配布していないので、使う場合はソースからビルドしてください。ソースからビルドする場合は「ビルドと検証」を見てください。
+[GitHub の Releases](https://github.com/izawa/Kagitaba/releases/latest) から配布用の dmg（`Kagitaba-<バージョン>-<CPU>.dmg`）を落として開き、Kagitaba を Applications へドラッグします。dmg は Developer ID で署名し、Apple の公証を通したものです。配布する dmg は Apple シリコンの Mac（`arm64`）向けで、macOS 14 以降で動きます。Intel の Mac には配布していないので、使う場合はソースからビルドしてください。ソースからビルドする場合は「ビルドと検証」を見てください。
 
 ## 始め方
 
@@ -36,7 +36,7 @@ Google Chrome のツールバーの Kagitaba のボタンを押し、Kagitaba �
 使い始めるときは、次の順に準備します。
 
 1. Kagitaba の「Kagitaba」メニューで「Chrome 拡張機能と連携する」を選びます。既定では切ってあります。
-2. 同じメニューの「Chrome ウェブストアで拡張機能を入れる」を選ぶと、Google Chrome で、Chrome ウェブストアの Kagitaba の拡張機能のページが開きます。「Chrome に追加」を押して入れます。拡張機能は限定公開なので、ストアの検索には出ません。
+2. 同じメニューの「Chrome ウェブストアで拡張機能を入れる」を選ぶと、Google Chrome で、Chrome ウェブストアの Kagitaba の拡張機能のページが開きます。「Chrome に追加」を押して入れます。拡張機能は限定公開なので、ストアの検索には出ません。ページは [Chrome ウェブストア](https://chromewebstore.google.com/detail/iemkalfkngljmdfljdibijolbfoekhhl)から直接開くこともできます。
 
 開発や確認のために、Kagitaba.app に同梱した拡張機能を手元から読み込むこともできます。「Chrome 拡張機能のフォルダを表示」で「パスをコピー」を押し、Chrome の `chrome://extensions` で「デベロッパー モード」を入れて「パッケージ化されていない拡張機能を読み込む」を押します。ファイルを選ぶ画面で ⌘⇧G を押してパスを貼り付け、そのフォルダを選びます。手元から読み込んだ拡張機能は、ストアのものと同じ ID なので、同じプロファイルには一緒に入れられません。0.5.0 までの手順で読み込んだ拡張機能は ID が違い、0.6.0 からは連携しないので、`chrome://extensions` で削除してからストアの拡張機能を入れてください。
 
