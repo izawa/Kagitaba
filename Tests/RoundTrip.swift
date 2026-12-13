@@ -42,6 +42,7 @@ import Darwin
         try await checkCreateVault(in: root)
         try await checkBackups(in: root)
         try await checkOrder(in: root)
+        try await checkAppUpdate(in: root.appendingPathComponent("更新試験", isDirectory: true))
         let file = root.appendingPathComponent("任意の名前.age")
         try VaultFile.write(original, to: file, expected: nil)
         let plain = try VaultCodec.transform(1, VaultFile.read(file), pass)

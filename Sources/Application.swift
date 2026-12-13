@@ -31,6 +31,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                                     NSWorkspace.shared.frontmostApplication.flatMap { $0.bundleIdentifier == "com.google.Chrome" ? $0 : nil }
                                                 })
     private lazy var browserLink = BrowserLink(approval: approval)
+    private let updater = UpdateController()
+    /// 「アップデートを確認…」のウインドウ。メインのウインドウとは別で、閉じても保管庫はロックしない。
+    private var updateWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
@@ -46,6 +49,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let menu = NSMenu()
         let app = submenu("Kagitaba", in: menu)
         command("Kagitaba について", #selector(showAbout), "", in: app)
+        command("アップデートを確認…", #selector(checkForUpdates), "", in: app)
         app.addItem(.separator())
         command("Chrome 拡張機能と連携する", #selector(toggleBrowserLink), "", in: app)
         command("Chrome ウェブストアから拡張機能をインストールする", #selector(openExtensionStore), "", in: app)
@@ -108,6 +112,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if launchedInBackground { showWindow() }   // 起動の途中で Finder から開いた保管庫は、ウインドウを出して見せる
         }
         startAutoLock()
+        updater.removeLeftovers()
         if UserDefaults.standard.bool(forKey: Self.browserLinkKey) { setBrowserLink(true) }
     }
 
@@ -294,7 +299,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if [#selector(showAbout), #selector(openExtensionStore), #selector(revealBrowserExtension)].contains(item.action) { return true }   // 秘密を表示しないので、いつでも開ける
+        if [#selector(showAbout), #selector(checkForUpdates), #selector(openExtensionStore), #selector(revealBrowserExtension)].contains(item.action) { return true }   // 秘密を表示しないので、いつでも開ける
         if item.action == #selector(toggleBrowserLink) {
             item.state = browserLink.running ? .on : .off
             return true
@@ -375,6 +380,21 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.orderFrontStandardAboutPanel(options: [.version: "\(build), \(commit)"])
         NSApp.activate(ignoringOtherApps: true)
     }
+    /// 「アップデートを確認…」。選ぶたびに GitHub に一度問い合わせる（進行中なら何もしない）。秘密を扱わないので、ロック中でも開ける。
+    @objc func checkForUpdates() {
+        if updateWindow == nil {
+            let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "アップデートを確認"
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: UpdateView(updater: updater) { [weak window] in window?.close() })
+            window.center()
+            updateWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        updateWindow?.makeKeyAndOrderFront(nil)
+        updater.check()
+    }
     @objc func choose() { session.choose() }
     @objc func createVault() { session.beginCreateVault() }
     @objc func save() { session.save(asCopy: false) }
@@ -390,11 +410,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // 登録ファイルは残し、本体が動いていないことをホストが app_unavailable で伝えられるようにする。
         browserLink.stop()
         session.lock()
+        updater.finishAtQuit()
     }
     /// メインのウインドウを閉じたら終了する。裏で起動してメインのウインドウを出していないあいだは、承認のパネルを閉じても終了しない。
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { windowShown }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        session.canClose() ? .terminateNow : .terminateCancel
+        // 入れ替えは、未保存の変更などの確認を通って終了が決まってから行う。入れ替えられなければ終了を取りやめる。
+        guard session.canClose() else { return .terminateCancel }
+        return updater.swapForInstall() ? .terminateNow : .terminateCancel
     }
     func applicationShouldSaveApplicationState(_ sender: NSApplication) -> Bool { false }
     func applicationShouldRestoreApplicationState(_ sender: NSApplication) -> Bool { false }
