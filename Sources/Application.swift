@@ -48,8 +48,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         command("Kagitaba について", #selector(showAbout), "", in: app)
         app.addItem(.separator())
         command("Chrome 拡張機能と連携する", #selector(toggleBrowserLink), "", in: app)
-        command("Chrome ウェブストアで拡張機能を入れる", #selector(openExtensionStore), "", in: app)
-        command("Chrome 拡張機能のフォルダを表示", #selector(revealBrowserExtension), "", in: app)
+        command("Chrome ウェブストアから拡張機能をインストールする", #selector(openExtensionStore), "", in: app)
+        command("同梱の拡張機能を表示（開発用）…", #selector(revealBrowserExtension), "", in: app)
         app.addItem(.separator())
         command("この Mac の参照履歴を消去…", #selector(clearReferences), "", in: app)
         app.addItem(.separator())
@@ -170,7 +170,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func revealBrowserExtension() {
         let folder = Bundle.main.resourceURL!.appendingPathComponent("BrowserExtension", isDirectory: true)
         let alert = NSAlert()
-        alert.messageText = "Chrome 拡張機能のフォルダ"
+        alert.messageText = "同梱の拡張機能"
         alert.informativeText = "Chrome の chrome://extensions で「デベロッパー モード」を入れ、「パッケージ化されていない拡張機能を読み込む」で次のフォルダを選んでください。"
             + "ファイルを選ぶ画面で ⌘⇧G を押してパスを貼り付けると、アプリの中のフォルダも選べます。\n\n" + folder.path
         alert.addButton(withTitle: "パスをコピー")
