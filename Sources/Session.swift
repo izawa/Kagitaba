@@ -319,6 +319,15 @@ final class VaultSession: ObservableObject {
         selectFile(selected)
     }
 
+    /// 起動したときに、既定の保管庫を選ぶ。ファイルがなければ（外付けのドライブを外している、同期が終わっていないなど）何もしない。
+    /// 利用者がロックしたわけではないので、自動ロックのあとと同じ扱いにし、Chrome から呼ばれたときの自動で開く処理を妨げない。
+    func selectDefault(_ selected: URL) {
+        var directory: ObjCBool = false
+        guard url == nil, FileManager.default.fileExists(atPath: selected.path, isDirectory: &directory), !directory.boolValue else { return }
+        selectFile(selected)
+        lockedAutomatically = true
+    }
+
     func selectFile(_ selected: URL) {
         guard canClose() else { return }
         lock()

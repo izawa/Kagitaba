@@ -16,6 +16,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     static let browserLinkKey = "ChromeExtensionLinkEnabled"
     /// Chrome の要求で、本体の起動直後に Touch ID で開く保管庫のパス。空なら自動では開かない（中継役も本体を起動しない）。
     static let autoOpenKey = "ChromeAutoOpenVault"
+    /// 起動したときに選ぶ保管庫のパス。空なら選ばない。
+    static let defaultVaultKey = "DefaultVault"
     /// 中継役が本体を裏で起動するときに付ける引数。ウインドウを前に出さないためだけに使い、守りの判断には使わない。
     static let backgroundArgument = "-KagitabaBackground"
     private let launchedInBackground = CommandLine.arguments.contains(backgroundArgument)
@@ -77,6 +79,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         file.addItem(.separator())
         command("パスフレーズを変更…", #selector(changePassphrase), "", in: file)
         command("この Mac で Touch ID で開く", #selector(toggleTouchIDUnlock), "", in: file)
+        command("起動したらこの保管庫を選ぶ", #selector(toggleDefaultVault), "", in: file)
         command("Chrome から呼ばれたら Touch ID でこの保管庫を開く", #selector(toggleAutoOpen), "", in: file)
         command("保管庫をロック", #selector(lock), "l", in: file)
         let edit = submenu("編集", in: menu)
@@ -110,6 +113,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             session.selectFile(pending)
             self.pending = nil
             if launchedInBackground { showWindow() }   // 起動の途中で Finder から開いた保管庫は、ウインドウを出して見せる
+        } else if !launchedInBackground, let path = UserDefaults.standard.string(forKey: Self.defaultVaultKey), !path.isEmpty {
+            // 中継役が裏で起動したときは選ばず、Chrome から呼ばれたときの自動で開く処理に任せる。
+            session.selectDefault(URL(fileURLWithPath: path))
         }
         startAutoLock()
         updater.removeLeftovers()
@@ -313,6 +319,17 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if session.document == nil { return configured }
             return selected || (session.touchIDUnlockEnabled && !session.screenLocked)
         }
+        if item.action == #selector(toggleDefaultVault) {
+            // 設定するには、保管庫を開いている必要がある（パスフレーズが通ったファイルだけを登録する）。保管庫を開いていなければ、
+            // 設定があるときに解除だけができる。そのときは、選ぶと解除になることが分かるよう、チェックを付けて見せる。
+            let configured = UserDefaults.standard.string(forKey: Self.defaultVaultKey).map { !$0.isEmpty } ?? false
+            if session.document == nil {
+                item.state = configured ? .on : .off
+                return configured
+            }
+            item.state = defaultVaultSelected ? .on : .off
+            return !session.screenLocked
+        }
         if item.action == #selector(toggleTouchIDUnlock) {
             item.state = session.touchIDUnlockEnabled ? .on : .off
             return session.canToggleTouchIDUnlock && session.preview == nil && session.draft == nil
@@ -349,6 +366,22 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } else if let url = session.url, session.touchIDUnlockEnabled {
             UserDefaults.standard.set(url.standardizedFileURL.path, forKey: Self.autoOpenKey)
         }
+    }
+
+    /// 開いている保管庫を、起動したときに選ぶ保管庫にするか。設定した保管庫を開いているときか、
+    /// 保管庫を開いていないとき（設定した保管庫を移動・削除したときなど）は、解除する。
+    @objc func toggleDefaultVault() {
+        if defaultVaultSelected || session.document == nil {
+            UserDefaults.standard.removeObject(forKey: Self.defaultVaultKey)
+        } else if let url = session.url {
+            UserDefaults.standard.set(url.standardizedFileURL.path, forKey: Self.defaultVaultKey)
+        }
+    }
+
+    /// 開いている保管庫が、起動したときに選ぶ保管庫として設定されているか。
+    private var defaultVaultSelected: Bool {
+        guard let path = UserDefaults.standard.string(forKey: Self.defaultVaultKey), !path.isEmpty else { return false }
+        return session.url?.standardizedFileURL.path == path
     }
 
     /// 開いている保管庫が、自動で開く保管庫として設定されているか。

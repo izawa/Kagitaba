@@ -721,3 +721,31 @@ extension RoundTrip {
         }
     }
 }
+
+extension RoundTrip {
+    /// 起動したときに既定の保管庫を選ぶ。ファイルがなければ選ばず、選んだあとも Chrome から呼ばれたら Touch ID で開ける。
+    @MainActor static func checkDefaultVault(at file: URL, password: String) async throws {
+        try VaultFile.write(try VaultCodec.transform(2, browserFixture(), Data(password.utf8)), to: file, expected: nil)
+        let biometrics = FakeBiometrics()
+        let fake = FakeEnrollments()
+        fake.records[file.path] = EnrolledPassphrase(passphrase: Data(password.utf8), enteredAt: Date())
+        let session = VaultSession(biometrics: biometrics.gate, enrollments: fake.gate)
+        session.selectDefault(file.deletingLastPathComponent().appendingPathComponent("ない保管庫.age"))
+        require(session.url == nil, "ファイルのない既定の保管庫は選ばない")
+        session.selectDefault(file.deletingLastPathComponent())
+        require(session.url == nil, "フォルダは既定の保管庫として選ばない")
+        session.selectDefault(file)
+        require(session.url == file && session.document == nil && fake.attempts.isEmpty, "既定の保管庫を選ぶだけで、開かない")
+        let other = file.deletingLastPathComponent().appendingPathComponent("別の保管庫.age")
+        try FileManager.default.copyItem(at: file, to: other)
+        session.selectDefault(other)
+        require(session.url == file, "選んだあとは既定の保管庫に替えない")
+        guard let opening = session.openForBrowser(file) else { return require(false, "既定で選んだ保管庫を Chrome から呼ばれて開けない") }
+        try await fake.answer(0, .verified(()), completion: nil)
+        let opened = await opening.value
+        require(opened && session.document != nil, "既定で選んだ保管庫を、Chrome から呼ばれたら Touch ID で開く")
+        session.lock()
+        require(session.openForBrowser(file) == nil, "手でロックしたあとは、Chrome から呼ばれても開かない")
+        print("起動したときに既定の保管庫を選ぶことと、Chrome から呼ばれたときの開き方を確認しました。")
+    }
+}
