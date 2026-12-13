@@ -17,12 +17,13 @@
 <div class="page">
   <section class="content" id="ja">
     <h1>プライバシーポリシー</h1>
-    <p class="meta">対象：Kagitaba（Mac のアプリ）と、Kagitaba の Chrome 拡張機能。改定日：2026年12月2日</p>
+    <p class="meta">対象：Kagitaba（Mac のアプリ）と、Kagitaba の Chrome 拡張機能。改定日：2026年12月13日</p>
 
-    <p>Kagitaba のアプリと拡張機能は、開発者や第三者のサーバーに情報を送りません。アクセス解析、広告、遠隔から読み込むプログラムもありません。扱う情報は、すべてあなたの Mac の中で処理します。このページでは、何を読み、何をどこに置き、何を誰に渡すかを説明します。</p>
+    <p>Kagitaba のアプリと拡張機能は、保管庫の中身やあなたについての情報を、開発者や第三者のサーバーに送りません。アクセス解析、広告、遠隔から読み込むプログラムもありません。扱う情報は、すべてあなたの Mac の中で処理します。インターネットに接続するのは、アプリの「アップデートを確認…」を選んだときだけです。このページでは、何を読み、何をどこに置き、何を誰に渡すかを説明します。</p>
 
     <h2>Mac のアプリ</h2>
-    <p>アプリはインターネットに接続しません。アプリが Mac に置くものは次のとおりです。</p>
+    <p>アプリがインターネットに接続するのは、メニューの「アップデートを確認…」を選んだときだけです。そのときは GitHub（api.github.com）に公開中の最新のリリースを問い合わせ、「ダウンロード」を押したときは GitHub から dmg を落とします。問い合わせには、保管庫の中身も、アプリのバージョンも、この Mac を見分ける情報も含めません（User-Agent は決まった文字列です）。ただし、接続するので GitHub には IP アドレスと時刻が伝わり、dmg を落としたときは、どのバージョンのどの CPU 向けの dmg を落としたかも伝わります。起動したときや決まった間隔では問い合わせません。落とした dmg は一時フォルダに置き、確かめ終えたら消します。</p>
+    <p>アプリが Mac に置くものは次のとおりです。</p>
     <ul>
       <li><strong>保管庫</strong>：パスワード、メモ、添付などは、あなたが選んだ場所の一つのファイルに、パスフレーズで暗号化して置きます。保管庫を運んだり同期したりするのは、あなたが選んだ方法です。</li>
       <li><strong>バックアップと保存用のファイル</strong>：上書きで保存するたびに、前の版を暗号化したまま、保管庫と同じフォルダの「<保管庫の名前>.backups」に直近10世代まで残します（古い世代を消しきれなかったときは、それより多く残ることがあります）。古いパスフレーズで開ける版や、削除した項目を含む版も残ります。パスフレーズの変更のときに古いバックアップの削除を選ぶと、前の版を残さず、古い世代も消します。保存の途中では、保管庫と同じフォルダとバックアップのフォルダに暗号化した一時ファイルを作ります（強制終了などで残ったものは、次の保存のときに消します）。同じフォルダで Kagitaba の保存が重ならないよう、どちらのフォルダにもロックファイル「.kagitaba.lock」を置きます。復号した内容をファイルに書き出すことはありません。</li>
@@ -76,12 +77,13 @@
 
   <section class="content" id="en" lang="en">
     <h1>Privacy policy</h1>
-    <p class="meta">Applies to: Kagitaba (the Mac app) and the Kagitaba Chrome extension. Last updated: December 2, 2026</p>
+    <p class="meta">Applies to: Kagitaba (the Mac app) and the Kagitaba Chrome extension. Last updated: December 13, 2026</p>
 
-    <p>The Kagitaba app and extension do not send information to the developer or to any third-party server. There is no analytics, no advertising and no remotely loaded code. Everything they handle is processed on your Mac. This page explains what they read, what they keep and where, and what they hand to whom.</p>
+    <p>The Kagitaba app and extension do not send the contents of your vault or information about you to the developer or to any third-party server. There is no analytics, no advertising and no remotely loaded code. Everything they handle is processed on your Mac. The only time anything connects to the internet is when you choose “アップデートを確認…” (Check for Updates) in the app. This page explains what they read, what they keep and where, and what they hand to whom.</p>
 
     <h2>The Mac app</h2>
-    <p>The app does not connect to the internet. It keeps the following on your Mac.</p>
+    <p>The app connects to the internet only when you choose “アップデートを確認…” (Check for Updates) in its menu. It then asks GitHub (api.github.com) for the latest published release, and when you press “ダウンロード” (Download) it downloads the dmg from GitHub. The requests do not include the contents of your vault, the app’s version or anything that identifies your Mac (the User-Agent is a fixed string). Because it connects, GitHub does see your IP address and the time, and when you download the dmg, which version and CPU it is for. It never checks at launch or on a schedule. The downloaded dmg is kept in a temporary folder and removed once it has been checked.</p>
+    <p>It keeps the following on your Mac.</p>
     <ul>
       <li><strong>Your vault</strong>: passwords, notes, attachments and so on are kept in a single file in a location you choose, encrypted with your passphrase. Moving or syncing the vault is up to you and the method you choose.</li>
       <li><strong>Backups and save files</strong>: each time you save over a vault, the previous version is kept, still encrypted, in "&lt;vault name&gt;.backups" next to the vault, up to the ten most recent (more can remain if old ones could not be removed). These can include versions that open with an old passphrase or contain items you have deleted. If you choose to remove old backups when changing the passphrase, the previous version is not kept and the old ones are removed. While saving, the app writes encrypted temporary files in the vault's folder and the backup folder (any left behind by a forced quit are removed on the next save), and keeps a lock file, ".kagitaba.lock", in both folders so that Kagitaba saves in the same folder do not overlap. Decrypted contents are never written to a file.</li>
