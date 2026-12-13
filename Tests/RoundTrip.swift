@@ -41,6 +41,7 @@ import Darwin
         try await checkBiometricResume(at: root.appendingPathComponent("指紋試験.age"), original: original, password: String(decoding: pass, as: UTF8.self))
         try await checkCreateVault(in: root)
         try await checkBackups(in: root)
+        try await checkOrder(in: root)
         let file = root.appendingPathComponent("任意の名前.age")
         try VaultFile.write(original, to: file, expected: nil)
         let plain = try VaultCodec.transform(1, VaultFile.read(file), pass)
@@ -175,7 +176,8 @@ extension RoundTrip {
         guard let draft = session.draft else { fatalError("編集開始") }
         session.beginPassphraseChange()
         require(!session.changingPassphrase, "項目の編集中に変更を開始")
-        try session.apply(draft, .init(title: "未保存の編集"))
+        draft.title = "未保存の編集"
+        try session.apply(draft)
         let expectedPlain = try session.document!.serialized()
 
         // 他のセッションが同じ内容を保存しても、暗号文の変更を検出する。
@@ -195,7 +197,8 @@ extension RoundTrip {
         require(try VaultCodec.transform(1, VaultFile.read(file), priorKey) == expectedPlain, "変更失敗後の通常保存")
         session.startEdit()
         guard let nextDraft = session.draft else { fatalError("再編集開始") }
-        try session.apply(nextDraft, .init(title: "変更時に保存"))
+        nextDraft.title = "変更時に保存"
+        try session.apply(nextDraft)
         let pending = try session.document!.serialized()
         session.beginPassphraseChange()
         session.changePassphrase(replacement, confirmation: replacement)
@@ -212,7 +215,8 @@ extension RoundTrip {
         } catch VaultError.unlock {}
         session.startEdit()
         guard let finalDraft = session.draft else { fatalError("変更後の編集開始") }
-        try session.apply(finalDraft, .init(title: "変更後の通常保存"))
+        finalDraft.title = "変更後の通常保存"
+        try session.apply(finalDraft)
         session.save(asCopy: false)
         try await waitForSaveOrUnlock(session)
         session.lock()
@@ -237,7 +241,8 @@ extension RoundTrip {
         durability.selectFirstItem()
         durability.startEdit()
         guard let retryDraft = durability.draft else { fatalError("同期警告後の編集開始") }
-        try durability.apply(retryDraft, .init(title: "同期警告後の編集"))
+        retryDraft.title = "同期警告後の編集"
+        try durability.apply(retryDraft)
         durability.save(asCopy: false)
         try await waitForSaveOrUnlock(durability)
         let afterRetry = try VaultCodec.transform(1, VaultFile.read(file), Data(finalPassword.utf8))

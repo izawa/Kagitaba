@@ -53,8 +53,10 @@ Kagitaba は、上記のアーカイブを日常的に使う保管庫として�
 | `details` | 値の編集、欄の追加・改名・削除、詳細 JSON の編集 | 編集後の項目内容。JSON オブジェクトに限る |
 | `vault_category` | Kagitaba で項目を追加したとき | 項目の種類。`webforms.WebForm`、`securenotes.SecureNote`、`wallet.financial.CreditCard`、`wallet.computer.License` は、旧 1Password の `typeName` と同じ文字列。無線 LAN の `wireless.Router` は、旧 1Password の実例で確かめていない、Kagitaba が決めた名前 |
 | `vault_login_origins` | Chrome 拡張機能の承認の画面でログイン先を加えたとき、編集画面でログイン先を削除したとき | 項目に加えたログイン先。`https://` とホスト名（小文字、国際化ドメインは Punycode）と、既定でないときだけ `:` とポート番号をつないだ文字列の配列。空になったらキーを消す |
+| `vault_created_at` | Kagitaba で項目を追加したとき | 作成日時。1970年1月1日 UTC からの秒数（整数） |
+| `vault_updated_at` | 項目を追加したとき、項目の中身を実際に変えたとき | 更新日時。形は `vault_created_at` と同じ。タイトル、ウェブサイト、欄、ノート、詳細 JSON、ログイン先を変えたとき、ゴミ箱へ移したとき・戻したときに書く。編集を適用しても、何も変えていなければ書かない |
 
-`vault_title`、`vault_url`、`vault_url_confirmed`、`vault_category`、`vault_login_origins` は Kagitaba 独自のフィールドである。`vault_login_origins` が文字列の配列でない項目では、ログイン先を加えることも削除することもできない（壊れた値を黙って上書きしない）。編集を適用すると、値を変えていなくても `vault_title` を書き込む。`vault_url` は、ウェブサイトを変えたときだけ書き込む（以前の版は、値を変えていなくても書き込んでいた）。`source_base64` は書き換えないので、救出時のタイトルとウェブサイトはそこに残る。種類の表示は `source_base64` 内の `typeName` を優先し、それがない項目（Kagitaba で追加した項目）だけ `vault_category` を使う。編集できるかどうかは `vault_category` に関係なく、`source_base64` 内の種別で決める。
+`vault_title`、`vault_url`、`vault_url_confirmed`、`vault_category`、`vault_login_origins`、`vault_created_at`、`vault_updated_at` は Kagitaba 独自のフィールドである。作成日時と更新日時は一覧の並べ替えにだけ使う。`vault_created_at`・`vault_updated_at` がない項目は、`source_base64` 内の `createdAt`・`updatedAt`（直下になければ `openContents` の中。1Password の Agile Keychain が書く Unix 秒）を使う。どちらもないか、1 から 253402300799 までの整数でなければ、日時なしとして扱う。0.6.1 までの Kagitaba は、このキーを読まないが残す（その版で編集しても更新日時は変わらない）。`vault_login_origins` が文字列の配列でない項目では、ログイン先を加えることも削除することもできない（壊れた値を黙って上書きしない）。編集を適用すると、値を変えていなくても `vault_title` を書き込む。`vault_url` は、ウェブサイトを変えたときだけ書き込む（以前の版は、値を変えていなくても書き込んでいた）。`source_base64` は書き換えないので、救出時のタイトルとウェブサイトはそこに残る。種類の表示は `source_base64` 内の `typeName` を優先し、それがない項目（Kagitaba で追加した項目）だけ `vault_category` を使う。編集できるかどうかは `vault_category` に関係なく、`source_base64` 内の種別で決める。
 
 ### 追加した欄
 

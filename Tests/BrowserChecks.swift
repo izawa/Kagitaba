@@ -476,7 +476,7 @@ extension RoundTrip {
         // ログインの雛形は、ユーザー名、パスワードの順に欄が並ぶ。
         newDraft.fields[0].value = "nora"
         newDraft.fields[1].value = "pw-new"
-        try session.apply(newDraft, newDraft.changes)
+        try session.apply(newDraft)
         require(session.document!.loginCandidates(for: LoginOrigin(request: "https://new.example:8443")!).map(\.username) == ["nora"], "作った項目が候補になる")
         // 保管庫を開いていても、画面を隠しているときは作らない。
         let whileHidden = FakeConnection()

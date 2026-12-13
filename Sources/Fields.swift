@@ -141,3 +141,44 @@ extension Entry {
         return "索引では\(text(indexDeleted))、項目では\(text(itemDeleted))"
     }
 }
+
+/// 一覧の並べ方の条件。
+enum EntryOrder: String, CaseIterable, Identifiable {
+    case name, created, updated
+    var id: Self { self }
+    var label: String {
+        switch self {
+        case .name: return "名前"
+        case .created: return "作成日"
+        case .updated: return "更新日"
+        }
+    }
+    /// 日時で並べるか。
+    var dated: Bool { self != .name }
+}
+
+extension Array where Element == Entry {
+    /// 一覧の並べ方。日時のない項目は、昇順でも降順でも末尾に置く。同じ日時の項目どうしは名前の昇順、それでも同じなら行の順にする。
+    func sorted(by order: EntryOrder, ascending: Bool) -> [Entry] {
+        func date(_ entry: Entry) -> Int? {
+            switch order {
+            case .name: return nil
+            case .created: return entry.createdAt
+            case .updated: return entry.updatedAt
+            }
+        }
+        return sorted { a, b in
+            if order.dated {
+                switch (date(a), date(b)) {
+                case let (x?, y?) where x != y: return ascending ? x < y : x > y
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
+            }
+            let names = a.title.localizedStandardCompare(b.title)
+            if names != .orderedSame { return names == (order == .name && !ascending ? .orderedDescending : .orderedAscending) }
+            return a.id < b.id
+        }
+    }
+}

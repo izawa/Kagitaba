@@ -22,6 +22,9 @@ final class Draft: ObservableObject, Identifiable {
     private let originalLoginOrigins: [String]
     /// 編集を始めたときのウェブサイト。変えたときだけ書く（移行元のデータのウェブサイトを、ほかの欄の編集で確かめた扱いにしない）。
     private let originalWebsite: String
+    /// 編集を始めたときのタイトルと詳細 JSON。中身を実際に変えたか（更新日時を書くか）を決めるのに使う。
+    private let originalTitle: String
+    private let originalRaw: String
 
     init(row: Int?, template: ItemTemplate? = nil, title: String, website: String, details: String, rawMode: Bool, loginOrigins: [String] = []) {
         self.row = row
@@ -30,6 +33,8 @@ final class Draft: ObservableObject, Identifiable {
         self.title = title
         self.website = website
         originalWebsite = website
+        originalTitle = title
+        originalRaw = details
         raw = details
         fields = VaultField.read(details)
         self.loginOrigins = loginOrigins
@@ -57,6 +62,17 @@ final class Draft: ObservableObject, Identifiable {
     /// 追加した欄の名前が空でないか。空なら適用できない。詳細 JSON を直接編集するときは検査しない。
     var labelsValid: Bool {
         rawMode || fields.allSatisfy { !$0.custom || !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// 中身を実際に変えたか。新しい項目の下書きは常に true。変えていなければ、適用しても更新日時を書かない。
+    var modified: Bool {
+        if row == nil { return true }
+        let same = { (a: String, b: String) in Array(a.utf8) == Array(b.utf8) }
+        if !same(title, originalTitle) || !same(website, originalWebsite) || changedLoginOrigins != nil { return true }
+        // 前後の空白は適用時に取り除くので、比べるときも除く。
+        let trimmed = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if rawMode { return !same(trimmed(raw), trimmed(originalRaw)) }
+        return fields.contains { $0.isNew || $0.changed || ($0.custom && !same(trimmed($0.label), $0.originalLabel)) } || !removed.isEmpty
     }
 
     /// 下書きを、保管庫に適用する変更にする。パスはすべて編集を始めた時点の details を指す。
@@ -418,10 +434,13 @@ final class VaultSession: ObservableObject {
         } catch { fail(error) }
     }
 
-    func apply(_ draft: Draft, _ changes: VaultDocument.Change) throws {
+    /// 下書きを保管庫に適用する。中身を実際に変えたときだけ更新日時を書く。
+    func apply(_ draft: Draft) throws {
         guard !busy, !screenLocked, !changingPassphrase, var doc = document else { throw VaultError.format }
-        let id = try draft.row ?? doc.add(draft.template ?? .login)
-        try doc.change(id, changes)
+        let changes = draft.changes
+        let time = now()
+        let id = try draft.row ?? doc.add(draft.template ?? .login, at: time)
+        try doc.change(id, changes, at: draft.modified ? time : nil)
         document = doc
         dirty = true
         if draft.row == nil { shelf = .items; attachmentsOnly = false; search = "" }
@@ -449,7 +468,7 @@ final class VaultSession: ObservableObject {
         guard !entry.loginOrigins.contains(origin.text) else { return true }
         guard entry.loginOrigins.count < VaultDocument.loginOriginLimit else { return false }
         do {
-            try doc.change(row, .init(loginOrigins: entry.loginOrigins + [origin.text]))
+            try doc.change(row, .init(loginOrigins: entry.loginOrigins + [origin.text]), at: now())
         } catch {
             return false
         }
@@ -461,7 +480,7 @@ final class VaultSession: ObservableObject {
     func setDeleted(_ deleted: Bool) {
         guard !busy, !screenLocked, !changingPassphrase, let entry = current, entry.editable else { return }
         do {
-            try document?.change(entry.id, .init(deleted: deleted))
+            try document?.change(entry.id, .init(deleted: deleted), at: now())
             dirty = true
             selection = nil
             // 未確定の最後の1件を決めたら、空の一覧を残さず移動先を表示する。

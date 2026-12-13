@@ -71,7 +71,7 @@ extension RoundTrip {
         session.message = nil
         session.resume(password)
         require(!session.screenLocked && session.presentedDraft === draft && draft.title == "入力途中の題名", "解除後にシートを再び開く")
-        try session.apply(draft, .init(title: draft.title))
+        try session.apply(draft)
         session.requestAutoLock()
         require(session.screenLocked && session.dirty && session.draft == nil, "未保存の編集を保つ")
         // 未保存の編集だけを隠しているあいだも、保存・編集・コピー・破棄を受け付けない。

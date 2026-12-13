@@ -7,6 +7,9 @@ struct VaultView: View {
     @State private var password = ""
     /// 解除欄に最後に入力したときの session.lockRequests。ロック要求より前の入力は送信しない。
     @State private var passwordRequest = 0
+    /// 一覧の並べ方。この Mac で、どの保管庫にも共通に覚えておく。
+    @AppStorage("entryOrder") private var order = EntryOrder.name
+    @AppStorage("entryOrderAscending") private var ascending = true
 
     var body: some View {
         Group {
@@ -119,7 +122,7 @@ struct VaultView: View {
     private func sidebar(_ document: VaultDocument) -> some View {
         let filtered = document.entries.filter {
             $0.shelf == session.shelf && (!session.attachmentsOnly || document.linkedAttachments[$0.id] != nil) && $0.matches(session.search)
-        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }.sorted(by: order, ascending: ascending)
         return VStack(alignment: .leading, spacing: 10) {
             Label(session.url?.lastPathComponent ?? "保管庫", systemImage: "lock.doc")
                 .font(.headline).lineLimit(1).padding(.top, 16)
@@ -136,6 +139,17 @@ struct VaultView: View {
             if !document.linkedAttachments.isEmpty {
                 Toggle("添付のある項目のみ", isOn: $session.attachmentsOnly).toggleStyle(.checkbox)
             }
+            Menu {
+                Picker("並べ替えの条件", selection: $order) {
+                    ForEach(EntryOrder.allCases) { Text($0.label).tag($0) }
+                }.pickerStyle(.inline)
+                Picker("順序", selection: $ascending) {
+                    Text(order.dated ? "昇順（古い順）" : "昇順").tag(true)
+                    Text(order.dated ? "降順（新しい順）" : "降順").tag(false)
+                }.pickerStyle(.inline)
+            } label: {
+                Label("並べ替え：\(order.label)の\(ascending ? "昇順" : "降順")", systemImage: "arrow.up.arrow.down")
+            }.menuStyle(.borderlessButton).fixedSize()
             List(filtered, selection: $session.selection) { entry in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
@@ -164,7 +178,8 @@ struct VaultView: View {
             }.padding(.bottom, 12)
         }.padding(.horizontal, 14).background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: filtered.map(\.id)) { _, ids in
-            if session.selection.map(ids.contains) != true { session.selection = ids.first }
+            // 選んでいた項目が一覧から外れたときだけ先頭を選ぶ。何も選んでいなければ、並べ替えや検索で項目を開かない。
+            if let selected = session.selection, !ids.contains(selected) { session.selection = ids.first }
         }
     }
 }
@@ -420,7 +435,7 @@ private struct EditorView: View {
                 Button("キャンセル") { session.draft = nil }.keyboardShortcut(.cancelAction)
                 Button("変更を適用") {
                     do {
-                        try session.apply(draft, draft.changes)
+                        try session.apply(draft)
                     } catch { draft.error = (error as? VaultError)?.localizedDescription ?? VaultError.invalidDetails.localizedDescription }
                 }.buttonStyle(.borderedProminent)
                     .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.labelsValid)

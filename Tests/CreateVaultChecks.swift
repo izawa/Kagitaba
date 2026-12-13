@@ -31,7 +31,7 @@ extension RoundTrip {
         session.startEdit(new: .login)
         guard let draft = session.draft else { fatalError("最初の項目の追加") }
         draft.title = "最初の項目"
-        try session.apply(draft, .init(title: draft.title, website: ""))
+        try session.apply(draft)
         session.save(asCopy: false)
         try await settle()
         session.lock()

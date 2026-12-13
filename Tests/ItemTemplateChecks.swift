@@ -239,7 +239,7 @@ extension RoundTrip {
         card.addField(concealed: false)
         card.fields[card.fields.count - 1].label = "発行会社"
         card.fields[card.fields.count - 1].value = "架空の銀行"
-        try session.apply(card, card.changes)
+        try session.apply(card)
         let doc = try VaultDocument(session.document!.serialized())
         guard let entry = doc.entries.first(where: { $0.title == "架空のカード" }) else { fatalError("カードを保存") }
         let fields = VaultField.read(try doc.details(entry.id))

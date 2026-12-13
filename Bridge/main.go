@@ -355,6 +355,8 @@ func item(data, request []byte) ([]byte, error) {
 		Rename       []fieldRename `json:"rename"`
 		Remove       [][]string    `json:"remove"`
 		Add          []fieldAdd    `json:"add"`
+		// 更新日時（Unix 秒）。中身を実際に変えたかは Swift 側で決め、変えたときだけ渡す。
+		UpdatedAt *int64 `json:"updated_at"`
 	}
 	if err := json.Unmarshal(request, &edit); err != nil {
 		return nil, invalid
@@ -418,6 +420,12 @@ func item(data, request []byte) ([]byte, error) {
 			return nil, err
 		}
 		row["details"] = updated
+	}
+	if edit.UpdatedAt != nil {
+		if *edit.UpdatedAt <= 0 || *edit.UpdatedAt > 253402300799 { // Swift が読める範囲（9999年末まで）
+			return nil, invalid
+		}
+		row["vault_updated_at"], _ = json.Marshal(*edit.UpdatedAt)
 	}
 	return json.Marshal(row)
 }

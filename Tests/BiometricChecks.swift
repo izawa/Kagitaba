@@ -58,7 +58,8 @@ extension RoundTrip {
             session.selectFirstItem()
             session.startEdit()
             guard let draft = session.draft else { fatalError("編集開始") }
-            try session.apply(draft, .init(title: "指紋の試験の編集"))
+            draft.title = "指紋の試験の編集"
+            try session.apply(draft)
             session.requestAutoLock()
         }
         try VaultFile.write(original, to: file, expected: nil)

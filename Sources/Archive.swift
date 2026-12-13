@@ -72,6 +72,10 @@ struct Entry: Identifiable {
     var websiteWritten = true
     /// この版以降の編集で、利用者がウェブサイトを書いた（vault_url_confirmed）か。
     var websiteConfirmed = false
+    /// 作成日時と更新日時（Unix 秒）。Kagitaba が書いた vault_created_at・vault_updated_at を優先し、
+    /// なければ移行元のデータの createdAt・updatedAt を使う。分からなければ nil。
+    var createdAt: Int? = nil
+    var updatedAt: Int? = nil
     /// Chrome 拡張機能の照合に使えるウェブサイトか。利用者が書いたもの（vault_url_confirmed）か、Kagitaba で書いていて、
     /// 移行元のデータのウェブサイトと（バイト単位で）違うものに限る。以前の版は、どの欄を編集しても location をそのまま
     /// vault_url に写したので、印がなく同じ値なら確かめた証拠にならない。
@@ -130,15 +134,39 @@ struct VaultDocument {
         }
         enum CodingKeys: String, CodingKey { case vault_login_origins }
     }
+    /// 日時として受け付ける Unix 秒（1970年1月1日より後、9999年末まで）。Bridge/main.go と同じ範囲。
+    static let timestamps = 1...253_402_300_799
+    /// キーがなければ nil、あれば日時（整数でないものや範囲外のものは、分からないものとして .some(nil)）。
+    /// 不正な値があるときは、ほかの場所の日時で埋めない。
+    static func timestamp<K: CodingKey>(_ values: KeyedDecodingContainer<K>?, _ key: K) -> Int?? {
+        guard let values, values.contains(key) else { return nil }
+        guard let value = try? values.decode(Int.self, forKey: key), timestamps.contains(value) else { return .some(nil) }
+        return value
+    }
+    // vault_created_at と vault_updated_at は並べ替えにだけ使う。読めなければ日時なしとして扱い、保管庫の読み込みを止めない。
+    private struct Times: Decodable {
+        let created, updated: Int??
+        enum CodingKeys: String, CodingKey { case vault_created_at, vault_updated_at }
+        init(from decoder: Decoder) throws {
+            let values = try? decoder.container(keyedBy: CodingKeys.self)
+            created = VaultDocument.timestamp(values, .vault_created_at)
+            updated = VaultDocument.timestamp(values, .vault_updated_at)
+        }
+    }
     // 読み取り専用かどうかを決める typeName を、表示用のフィールドの型に左右されずに取り出す。
+    // 1Password の Agile Keychain の項目は、作成日時と更新日時を Unix 秒で、直下か openContents の中に持つ。
     private struct Source: Decodable {
         let title, typeName, location: String?
-        enum CodingKeys: String, CodingKey { case title, typeName, location }
+        let createdAt, updatedAt: Int??
+        enum CodingKeys: String, CodingKey { case title, typeName, location, createdAt, updatedAt, openContents }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             title = try? values.decode(String.self, forKey: .title)
             typeName = try? values.decode(String.self, forKey: .typeName)
             location = try? values.decode(String.self, forKey: .location)
+            let open = try? values.nestedContainer(keyedBy: CodingKeys.self, forKey: .openContents)
+            createdAt = VaultDocument.timestamp(values, .createdAt) ?? VaultDocument.timestamp(open, .createdAt)
+            updatedAt = VaultDocument.timestamp(values, .updatedAt) ?? VaultDocument.timestamp(open, .updatedAt)
         }
     }
     struct StringEdit: Encodable { let path: [String]; let value: String }
@@ -158,9 +186,11 @@ struct VaultDocument {
         var add: [FieldAdd]? = nil
         /// 項目のログイン先の一覧（置き換え）。空なら vault_login_origins を消す。
         var loginOrigins: [String]? = nil
+        /// 更新日時（Unix 秒）。あれば vault_updated_at に書く。change(_:_:at:) が入れる。
+        var updatedAt: Int? = nil
         enum CodingKeys: String, CodingKey {
             case fields, title, website, details, deleted, rename, remove, add
-            case loginOrigins = "login_origins"
+            case loginOrigins = "login_origins", updatedAt = "updated_at"
         }
     }
 
@@ -200,13 +230,16 @@ struct VaultDocument {
                 // AgileDump は削除フラグが矛盾する項目や解釈できない項目で deleted を出力しない。
                 let undetermined = meta.deleted == nil && issues.contains { ["deletion_conflict", "item_deletion_unknown"].contains($0) }
                 let origins = try? decoder.decode(LoginOriginsField.self, from: line)
+                let times = try? decoder.decode(Times.self, from: line)
                 entries.append(Entry(id: i, uuid: meta.id ?? "", title: meta.vault_title ?? source?.title ?? "名称未設定",
                                      website: meta.vault_url ?? source?.location ?? "", category: category, deleted: meta.deleted ?? false,
                                      undetermined: undetermined, editable: editable, status: meta.status ?? "", issues: issues,
                                      indexDeleted: meta.index_deleted, itemDeleted: meta.item_deleted, usernames: Self.usernames(in: line),
                                      loginOrigins: origins?.origins ?? [], loginOriginsBroken: origins?.broken ?? true,
                                      sourceLocation: source?.location, websiteWritten: meta.vault_url != nil,
-                                     websiteConfirmed: (try? decoder.decode(Confirmed.self, from: line))?.confirmed ?? false))
+                                     websiteConfirmed: (try? decoder.decode(Confirmed.self, from: line))?.confirmed ?? false,
+                                     createdAt: (times?.created ?? source?.createdAt) ?? nil,
+                                     updatedAt: (times?.updated ?? source?.updatedAt) ?? nil))
             }
         }
         linkedAttachments = attachmentIndex.linked(to: entries)
@@ -227,10 +260,14 @@ struct VaultDocument {
         return String(decoding: try VaultCodec.transform(3, lines[id]), as: UTF8.self)
     }
 
-    mutating func change(_ id: Int, _ change: Change) throws {
+    /// 項目を変える。at を渡すと、その時刻を更新日時として書く（中身を実際に変えたときだけ渡す）。
+    mutating func change(_ id: Int, _ change: Change, at time: Date? = nil) throws {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { throw VaultError.format }
         if change.loginOrigins != nil, entries[index].loginOriginsBroken { throw VaultError.invalidDetails }
+        var change = change
+        if let time { change.updatedAt = Self.seconds(time) }
         lines[id] = try VaultCodec.transform(3, lines[id], JSONEncoder().encode(change))
+        if let updated = change.updatedAt { entries[index].updatedAt = updated }
         if let origins = change.loginOrigins { entries[index].loginOrigins = origins }
         if let title = change.title { entries[index].title = title }
         if let website = change.website {
@@ -242,14 +279,19 @@ struct VaultDocument {
         entries[index].usernames = Self.usernames(in: lines[id])
     }
 
-    /// 種類を選んで新しい項目を作る。種類は Kagitaba 独自のフィールド vault_category に書く。
-    mutating func add(_ template: ItemTemplate = .login) throws -> Int {
+    static func seconds(_ time: Date) -> Int { Int(time.timeIntervalSince1970.rounded(.down)) }
+
+    /// 種類を選んで新しい項目を作る。種類は Kagitaba 独自のフィールド vault_category に書く。at を渡すと、作成日時と更新日時に書く。
+    mutating func add(_ template: ItemTemplate = .login, at time: Date? = nil) throws -> Int {
         let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let id = lines.count - 1
-        let row: [String: Any] = ["kind": "item", "status": "recovered", "id": uuid, "vault_title": "新規項目",
+        var row: [String: Any] = ["kind": "item", "status": "recovered", "id": uuid, "vault_title": "新規項目",
                                   "vault_category": template.typeName, "details": template.details]
+        let seconds = time.map(Self.seconds)
+        if let seconds { row["vault_created_at"] = seconds; row["vault_updated_at"] = seconds }
         lines.insert(try JSONSerialization.data(withJSONObject: row), at: id)
-        entries.append(Entry(id: id, uuid: uuid, title: "新規項目", website: "", category: template.typeName, deleted: false, editable: true, status: "recovered"))
+        entries.append(Entry(id: id, uuid: uuid, title: "新規項目", website: "", category: template.typeName, deleted: false, editable: true,
+                             status: "recovered", createdAt: seconds, updatedAt: seconds))
         return id
     }
 
