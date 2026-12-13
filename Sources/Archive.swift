@@ -76,6 +76,17 @@ struct Entry: Identifiable {
     /// なければ移行元のデータの createdAt・updatedAt を使う。分からなければ nil。
     var createdAt: Int? = nil
     var updatedAt: Int? = nil
+    /// 救出元のファイルの相対パス（Kagitaba で作った項目にはない）。
+    var path: String? = nil
+    /// 救出元のデータ（source_base64）を持つか。Kagitaba で作った項目は持たない。
+    var rescued = false
+    /// この Mac の参照履歴で項目を指す識別子。救出した項目は同じ UUID のものがあるので、パスと組にする。
+    /// UUID がないか、救出した項目なのにパスがなければ nil（ほかの項目と見分けられない）。
+    var referenceIdentity: String? {
+        guard !uuid.isEmpty else { return nil }
+        if let path, !path.isEmpty { return "\(path)\n\(uuid)" }
+        return rescued ? nil : uuid
+    }
     /// Chrome 拡張機能の照合に使えるウェブサイトか。利用者が書いたもの（vault_url_confirmed）か、Kagitaba で書いていて、
     /// 移行元のデータのウェブサイトと（バイト単位で）違うものに限る。以前の版は、どの欄を編集しても location をそのまま
     /// vault_url に写したので、印がなく同じ値なら確かめた証拠にならない。
@@ -144,6 +155,12 @@ struct VaultDocument {
         return value
     }
     // vault_created_at と vault_updated_at は並べ替えにだけ使う。読めなければ日時なしとして扱い、保管庫の読み込みを止めない。
+    // 救出元のパス。参照履歴の識別子にだけ使う。文字列でなければないものとして扱う。
+    private struct PathField: Decodable {
+        let path: String?
+        enum CodingKeys: String, CodingKey { case path }
+        init(from decoder: Decoder) throws { path = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .path) }
+    }
     private struct Times: Decodable {
         let created, updated: Int??
         enum CodingKeys: String, CodingKey { case vault_created_at, vault_updated_at }
@@ -239,7 +256,8 @@ struct VaultDocument {
                                      sourceLocation: source?.location, websiteWritten: meta.vault_url != nil,
                                      websiteConfirmed: (try? decoder.decode(Confirmed.self, from: line))?.confirmed ?? false,
                                      createdAt: (times?.created ?? source?.createdAt) ?? nil,
-                                     updatedAt: (times?.updated ?? source?.updatedAt) ?? nil))
+                                     updatedAt: (times?.updated ?? source?.updatedAt) ?? nil,
+                                     path: (try? decoder.decode(PathField.self, from: line))?.path, rescued: meta.source_base64 != nil))
             }
         }
         linkedAttachments = attachmentIndex.linked(to: entries)
@@ -248,6 +266,13 @@ struct VaultDocument {
     /// 新しく使い始める利用者のための空の保管庫。救出元も救出時の集計もないので、最小の header と summary だけを持つ。
     static func empty() throws -> VaultDocument {
         try VaultDocument(Data("{\"kind\":\"header\",\"schema\":2}\n{\"kind\":\"summary\"}\n".utf8))
+    }
+
+    /// 行番号ごとの、参照履歴の識別子。識別子がないか、ほかの項目と重なる項目は含めない（どちらの記録か分からない）。
+    func referenceIdentities() -> [Int: String] {
+        let pairs = entries.compactMap { entry in entry.referenceIdentity.map { (entry.id, $0) } }
+        let counts = Dictionary(pairs.map { ($0.1, 1) }, uniquingKeysWith: +)
+        return Dictionary(uniqueKeysWithValues: pairs.filter { counts[$0.1] == 1 })
     }
 
     func previewRecord(_ attachment: VaultAttachment, for entry: Entry) -> Data? {

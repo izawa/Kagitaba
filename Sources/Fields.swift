@@ -144,13 +144,14 @@ extension Entry {
 
 /// 一覧の並べ方の条件。
 enum EntryOrder: String, CaseIterable, Identifiable {
-    case name, created, updated
+    case name, created, updated, referenced
     var id: Self { self }
     var label: String {
         switch self {
         case .name: return "名前"
         case .created: return "作成日"
         case .updated: return "更新日"
+        case .referenced: return "参照日"
         }
     }
     /// 日時で並べるか。
@@ -159,12 +160,14 @@ enum EntryOrder: String, CaseIterable, Identifiable {
 
 extension Array where Element == Entry {
     /// 一覧の並べ方。日時のない項目は、昇順でも降順でも末尾に置く。同じ日時の項目どうしは名前の昇順、それでも同じなら行の順にする。
-    func sorted(by order: EntryOrder, ascending: Bool) -> [Entry] {
+    /// referenced は行番号ごとの参照日時。
+    func sorted(by order: EntryOrder, ascending: Bool, referenced: [Int: Int] = [:]) -> [Entry] {
         func date(_ entry: Entry) -> Int? {
             switch order {
             case .name: return nil
             case .created: return entry.createdAt
             case .updated: return entry.updatedAt
+            case .referenced: return referenced[entry.id]
             }
         }
         return sorted { a, b in

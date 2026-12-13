@@ -76,8 +76,52 @@ extension RoundTrip {
         require(current().updatedAt == 1_800_000_120, "欄を足すと更新日時が変わる")
         clock = clock.addingTimeInterval(60)
         let id = current().id
+
+        // 参照日は保管庫の外に記録し、保管庫を変えない。一覧の並びに使う値は、取り直すまで変えない。
+        require(session.referenceSnapshot.isEmpty, "適用による自動の選択では参照を記録しない")
+        let (generation, dirty) = (session.vaultGeneration, session.dirty)
+        session.noteReference(id)
+        require(session.vaultGeneration == generation && session.dirty == dirty, "参照の記録で保管庫を変えない")
+        require(session.referenceSnapshot.isEmpty, "取り直すまで並びの値を変えない")
+        session.refreshReferences()
+        require(session.referenceSnapshot == [id: 1_800_000_180], "参照日時を取り直す")
+        require(entries.sorted(by: .referenced, ascending: true, referenced: [3: 9, 6: 7]).map(\.id) == [6, 3, 2, 4, 1, 5], "参照日で並べる")
+        session.clearReferences()
+        require(session.referenceSnapshot.isEmpty, "参照履歴を消す")
+        session.noteReference(id)
         session.setDeleted(true)
         require(session.document!.entries.first { $0.id == id }!.updatedAt == 1_800_000_180, "ゴミ箱へ移すと更新日時が変わる")
+        require(session.referenceSnapshot == [id: 1_800_000_180], "項目を変えると参照日時を取り直す")
         session.lock()
+        require(session.referenceSnapshot.isEmpty, "ロックすると参照日時を手放す")
+
+        // 記録は保管庫ごとに分け、識別子のない項目や、パスと UUID の組が重なる項目は記録しない。
+        let log = ReferenceLog(defaults: nil)
+        let (here, there) = (folder.appendingPathComponent("a.age"), folder.appendingPathComponent("b.age"))
+        log.record(vault: here, item: "p\nU", at: 5)
+        require(log.times(vault: here, items: [1: "p\nU", 2: "q\nU"]) == [1: 5] && log.times(vault: there, items: [1: "p\nU"]).isEmpty, "保管庫と項目ごとの記録")
+        // 設定に残る項目の鍵は保管庫ごとに違い、別の保管庫の同じ項目と突き合わせられない。
+        let suite = "kagitaba-reference-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stored = ReferenceLog(defaults: defaults)
+        stored.record(vault: here, item: "p\nU", at: 5)
+        stored.record(vault: there, item: "p\nU", at: 6)
+        let saved = defaults.dictionary(forKey: "referenceTimes") as! [String: [String: Int]]
+        require(saved.count == 2 && Set(saved.values.flatMap(\.keys)).count == 2 && !String(describing: saved).contains("p\nU"), "保管庫ごとに違う鍵で、識別子をそのまま残さない")
+        require(ReferenceLog(defaults: defaults).times(vault: there, items: [1: "p\nU"]) == [1: 6], "設定から読み直す")
+        let rescued = try document([
+            #"{"kind":"item","status":"recovered","id":"U","path":"a/U.1password","details":{}}"#,
+            #"{"kind":"item","status":"recovered","id":"U","path":"b/U.1password","details":{}}"#,
+            #"{"kind":"item","status":"recovered","id":"V","path":"c/V.1password","details":{}}"#,
+            #"{"kind":"item","status":"recovered","id":"V","path":"c/V.1password","details":{}}"#,
+            #"{"kind":"item","status":"recovered","details":{}}"#,
+            #"{"kind":"item","status":"recovered","id":"W","source_base64":"e30=","path":"","details":{}}"#,
+            #"{"kind":"item","status":"recovered","id":"X","details":{}}"#,
+        ])
+        require(rescued.entries.map(\.referenceIdentity) == ["a/U.1password\nU", "b/U.1password\nU", "c/V.1password\nV", "c/V.1password\nV", nil, nil, "X"],
+                "参照履歴の識別子（救出した項目でパスがなければ持たない）")
+        require(rescued.referenceIdentities() == [rescued.entries[0].id: "a/U.1password\nU", rescued.entries[1].id: "b/U.1password\nU", rescued.entries[6].id: "X"],
+                "重なる識別子の項目は記録しない")
     }
 }

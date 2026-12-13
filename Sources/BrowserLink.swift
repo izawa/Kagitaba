@@ -168,9 +168,9 @@ final class SocketConnection: BrowserConnection {
         self.link = link
     }
 
-    func send(_ reply: BrowserReply) {
-        guard !closed, let body = try? JSONEncoder().encode(reply) else { return }
-        try? Frames.write(fd, body)
+    @discardableResult func send(_ reply: BrowserReply) -> Bool {
+        guard !closed, let body = try? JSONEncoder().encode(reply) else { return false }
+        return (try? Frames.write(fd, body)) != nil
     }
 
     func close() {

@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    let session = VaultSession(enrollments: .keychain)
+    let session = VaultSession(enrollments: .keychain, references: ReferenceLog(defaults: .standard))
     var window: NSWindow!
     private var pending: URL?
     /// Kagitaba を操作しないまま、この時間が過ぎたら自動ロックする。
@@ -50,6 +50,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         command("Chrome 拡張機能と連携する", #selector(toggleBrowserLink), "", in: app)
         command("Chrome ウェブストアで拡張機能を入れる", #selector(openExtensionStore), "", in: app)
         command("Chrome 拡張機能のフォルダを表示", #selector(revealBrowserExtension), "", in: app)
+        app.addItem(.separator())
+        command("この Mac の参照履歴を消去…", #selector(clearReferences), "", in: app)
         app.addItem(.separator())
         app.addItem(withTitle: "Kagitaba を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu("ファイル", in: menu)
@@ -155,6 +157,16 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// 手元から読み込む拡張機能のフォルダ（アプリに同梱したもの）の場所と読み込み方を示す。開発や確認のための入れ方。
     /// Chrome のファイルを選ぶ画面は .app の中に入れないので、パスを貼り付けて選ぶ方法を案内する。
+    /// 一覧を参照日で並べるための、この Mac の記録を消す。保管庫は変えない。
+    @objc func clearReferences() {
+        let alert = NSAlert()
+        alert.messageText = "この Mac の参照履歴を消去しますか？"
+        alert.informativeText = "項目を最後に参照した日時の記録を、すべての保管庫について消します。保管庫の中身は変わりません。消した記録は元に戻せません。"
+        alert.addButton(withTitle: "消去")
+        alert.addButton(withTitle: "キャンセル")
+        if alert.runModal() == .alertFirstButtonReturn { session.clearReferences() }
+    }
+
     @objc func revealBrowserExtension() {
         let folder = Bundle.main.resourceURL!.appendingPathComponent("BrowserExtension", isDirectory: true)
         let alert = NSAlert()
@@ -312,7 +324,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if session.preview != nil { return item.action == #selector(lock) }
         switch item.action {
         case #selector(changePassphrase): return session.canChangePassphrase
-        case #selector(choose): return true
+        case #selector(choose), #selector(clearReferences): return true
         case #selector(createVault): return session.canCreateVault
         case #selector(save): return session.dirty
         default: return session.document != nil

@@ -95,9 +95,12 @@ final class Draft: ObservableObject, Identifiable {
 @MainActor
 final class VaultSession: ObservableObject {
     /// 保管庫を開く、項目を変える、ロックするたびに世代を増やす。新しい文書が見える前に、古い世代の承認を失効させる。
-    @Published private(set) var document: VaultDocument? { willSet { vaultGeneration &+= 1 } }
+    @Published private(set) var document: VaultDocument? { willSet { vaultGeneration &+= 1 } didSet { refreshReferences() } }
     /// 別名で保存すると、別の保管庫になる。同じ場所への保存では世代を変えない。
-    @Published private(set) var url: URL? { willSet { if newValue != url { vaultGeneration &+= 1 } } }
+    @Published private(set) var url: URL? { willSet { if newValue != url { vaultGeneration &+= 1 } } didSet { if oldValue != url { refreshReferences() } } }
+    /// 一覧を参照日で並べるときに使う、行番号ごとの参照日時。項目を選ぶたびに一覧が動かないよう、
+    /// 保管庫を開いたとき、項目を変えたとき、並べ方を変えたときにだけ取り直す。
+    @Published private(set) var referenceSnapshot: [Int: Int] = [:]
     /// 保管庫の世代。ブラウザへの入力の承認を、承認したときの保管庫と行番号に結び付けるために使う。
     @Published private(set) var vaultGeneration = 0
     @Published private(set) var busy = false
@@ -150,11 +153,13 @@ final class VaultSession: ObservableObject {
     private let askEnrollmentUpdate: @MainActor (EnrollmentUpdate, String) -> Bool
     /// 今の時刻。試験では差し替えて、Touch ID の期限を確かめる。
     private let now: () -> Date
+    /// この Mac の参照履歴。既定はメモリにだけ置く記録。アプリはアプリの設定に置く記録を渡す。
+    private let references: ReferenceLog
 
     /// enrollments の既定は何も保存しない登録。アプリは .keychain を渡す。
     init(clipboard: Clipboard? = nil, biometrics: Biometrics = .touchID, enrollments: Enrollments = .none,
          askEnrollmentUpdate: @escaping @MainActor (EnrollmentUpdate, String) -> Bool = { EnrollmentUpdate.ask($0, name: $1) },
-         now: @escaping () -> Date = { Date() }, writeArchive: @escaping @Sendable (Data, URL, SHA256.Digest?, Bool) throws -> VaultFile.Outcome = {
+         now: @escaping () -> Date = { Date() }, references: ReferenceLog = ReferenceLog(defaults: nil), writeArchive: @escaping @Sendable (Data, URL, SHA256.Digest?, Bool) throws -> VaultFile.Outcome = {
         try VaultFile.write($0, to: $1, expected: $2, purgeBackups: $3)
     }) {
         self.clipboard = clipboard ?? Clipboard()
@@ -162,7 +167,26 @@ final class VaultSession: ObservableObject {
         self.enrollments = enrollments
         self.askEnrollmentUpdate = askEnrollmentUpdate
         self.now = now
+        self.references = references
         self.writeArchive = writeArchive
+    }
+
+    /// 一覧を並べるための参照日時を取り直す。
+    func refreshReferences() {
+        guard let url, let document else { referenceSnapshot = [:]; return }
+        referenceSnapshot = references.times(vault: url, items: document.referenceIdentities())
+    }
+
+    /// 項目を参照したことを、この Mac に記録する。保管庫は変えない（保存を求めない）。一覧の並びは次に取り直すまで変えない。
+    func noteReference(_ row: Int) {
+        guard !screenLocked, let url, let identity = document?.referenceIdentities()[row] else { return }
+        references.record(vault: url, item: identity, at: VaultDocument.seconds(now()))
+    }
+
+    /// すべての保管庫の参照履歴を消す。
+    func clearReferences() {
+        references.clear()
+        refreshReferences()
     }
 
     var current: Entry? { document?.entries.first { $0.id == selection } }

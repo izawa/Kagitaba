@@ -119,7 +119,7 @@ extension RoundTrip {
     final class FakeConnection: BrowserConnection {
         var replies: [BrowserReply] = []
         var closed = false
-        func send(_ reply: BrowserReply) { replies.append(reply) }
+        func send(_ reply: BrowserReply) -> Bool { replies.append(reply); return true }
         func close() { closed = true }
         var last: String? { replies.last?.status }
     }

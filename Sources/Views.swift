@@ -122,7 +122,7 @@ struct VaultView: View {
     private func sidebar(_ document: VaultDocument) -> some View {
         let filtered = document.entries.filter {
             $0.shelf == session.shelf && (!session.attachmentsOnly || document.linkedAttachments[$0.id] != nil) && $0.matches(session.search)
-        }.sorted(by: order, ascending: ascending)
+        }.sorted(by: order, ascending: ascending, referenced: session.referenceSnapshot)
         return VStack(alignment: .leading, spacing: 10) {
             Label(session.url?.lastPathComponent ?? "保管庫", systemImage: "lock.doc")
                 .font(.headline).lineLimit(1).padding(.top, 16)
@@ -150,7 +150,11 @@ struct VaultView: View {
             } label: {
                 Label("並べ替え：\(order.label)の\(ascending ? "昇順" : "降順")", systemImage: "arrow.up.arrow.down")
             }.menuStyle(.borderlessButton).fixedSize()
-            List(filtered, selection: $session.selection) { entry in
+            // 利用者が一覧で選んだときだけ参照を記録する（検索や削除のあとの自動の選択では記録しない）。
+            List(filtered, selection: Binding(get: { session.selection }, set: { row in
+                session.selection = row
+                if let row { session.noteReference(row) }
+            })) { entry in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         Text(entry.title).lineLimit(1)
@@ -177,6 +181,8 @@ struct VaultView: View {
                     .help("項目を追加").accessibilityLabel("項目を追加")
             }.padding(.bottom, 12)
         }.padding(.horizontal, 14).background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: order) { _, _ in session.refreshReferences() }
+        .onChange(of: ascending) { _, _ in session.refreshReferences() }
         .onChange(of: filtered.map(\.id)) { _, ids in
             // 選んでいた項目が一覧から外れたときだけ先頭を選ぶ。何も選んでいなければ、並べ替えや検索で項目を開かない。
             if let selected = session.selection, !ids.contains(selected) { session.selection = ids.first }
@@ -343,6 +349,7 @@ private struct EntryView: View {
     private func copyButton(_ value: String) -> some View {
         Button {
             guard session.copy(value) else { return }
+            if let row = session.selection { session.noteReference(row) }
             copied = true
             Task { try? await Task.sleep(for: .seconds(2)); copied = false }
         } label: { Image(systemName: "doc.on.doc") }

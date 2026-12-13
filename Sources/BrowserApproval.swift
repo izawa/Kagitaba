@@ -13,7 +13,8 @@ struct BrowserReply: Codable, Equatable {
 /// ブラウザとの接続。ソケットや XPC の層が実装する。close したあとは、その接続のメッセージを渡さない。
 @MainActor
 protocol BrowserConnection: AnyObject {
-    func send(_ reply: BrowserReply)
+    /// 返事を書き出す。書き出せたら true。
+    @discardableResult func send(_ reply: BrowserReply) -> Bool
     func close()
 }
 
@@ -375,9 +376,11 @@ final class BrowserApproval {
         // 次の承認の画面で、この項目を最初から選んでおく。
         remembered[current.origin.text] = (row, current.rows[row] ?? "")
         // 承認した欄の値だけを返す。ユーザー名だけの画面では、パスワードを本体の外に出さない。
-        connection.send(BrowserReply(status: "fill", r: r, username: current.fields.includesUsername ? login.username : nil,
-                                     password: current.fields.includesPassword ? login.password : nil))
+        let sent = connection.send(BrowserReply(status: "fill", r: r, username: current.fields.includesUsername ? login.username : nil,
+                                                password: current.fields.includesPassword ? login.password : nil))
         connection.close()
+        // 値を拡張機能に渡せたときだけ、この Mac の参照履歴に記録する。
+        if sent { session.noteReference(row) }
     }
 
     private func finish(_ connection: BrowserConnection, _ status: String, _ r: String) {
