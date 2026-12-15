@@ -3,9 +3,9 @@
 Kagitaba が [ASSISTANTS.md 仕様](https://github.com/izawa/HanaLima/blob/v0.24.0/docs/25-ai-guide-spec.md)に準拠しているかを、作者が確かめた記録である。バージョンを公開するたびに、そのバージョンで確かめ直して書き換える（[配布物の作り方](release.md)の手順7）。
 
 - 仕様: ASSISTANTS.md 仕様の草案 0.2（`https://github.com/izawa/HanaLima/blob/v0.24.0/docs/25-ai-guide-spec.md`）
-- 製品のバージョン: Kagitaba 0.8.2（未公開。下の結果は公開前の `main` で確かめたもので、公開するときに確かめ直す）
+- 製品のバージョン: Kagitaba 0.8.2
 - 対象の範囲: Kagitaba 本体の GUI（日本語の表示）。本体の Chrome 拡張機能との連携の設定、承認のパネル、ログイン先を加える操作を含む。取り込みコマンド AgileDump と、Chrome 拡張機能の側の操作は、対象にしていない。
-- 確かめた日: 2026-12-15（公開前の下書き）
+- 確かめた日: 2026-12-15
 
 | 要件 | 結果 | 根拠 |
 |---|---|---|

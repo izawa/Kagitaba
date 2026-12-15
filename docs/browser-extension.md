@@ -195,7 +195,7 @@ identifier "org.izawa.Kagitaba.BrowserHost" and anchor apple generic
 {
   "manifest_version": 3,
   "name": "Kagitaba",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "minimum_chrome_version": "121",
   "key": "<ウェブストアの公開鍵を Base64 で1行にしたもの>",
   "icons": {"16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"},
