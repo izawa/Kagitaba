@@ -12,6 +12,27 @@ Kagitaba は、age で暗号化した保管庫を開き、項目を閲覧・追�
 
 新しいバージョンがあるときは、「ダウンロード」を押すと dmg を落とし、公開されている SHA-256、Developer ID の署名（Kagitaba の開発者のもの）、Apple の公証、中のアプリの署名とバージョンを確かめます。「インストールして再起動」を押すと、Kagitaba を終了してからアプリを入れ替え、新しいバージョンを起動します。古いアプリはゴミ箱に移します。未保存の変更があるときは、終了する前にそのことを尋ね、終了を取りやめたら入れ替えません。自分で入れ替えられるのは、「アプリケーション」フォルダ（`/Applications` か `~/Applications`）にある、配布用の Kagitaba だけです。ほかの場所にあるものや、ソースからビルドしたものでは、確かめた結果とリリースのページを開くボタンだけを出します。
 
+## AI アシスタントに尋ねる
+
+通読するマニュアルはありません。操作や機能が分からないときは、AI アシスタントに、次の3つを渡して尋ねてください。AI アシスタントは、[ASSISTANTS.md](ASSISTANTS.md) の案内に従って、そのバージョンの資料とソースを読んで答えます。
+
+- 入口の URL：`https://raw.githubusercontent.com/izawa/Kagitaba/v<バージョン>/ASSISTANTS.md`
+- 使っているバージョン（「Kagitaba」→「Kagitaba について」に出ます）
+- したいこと
+
+たとえば次のように頼みます。
+
+```text
+Kagitaba 0.8.2 を使っています。
+https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.2/ASSISTANTS.md を読んで、その指示に従って答えてください。
+
+したいこと：
+```
+
+0.8.1 以前の Kagitaba には、そのバージョンの入口がありません。その場合は、`https://raw.githubusercontent.com/izawa/Kagitaba/main/ASSISTANTS.md` と使っているバージョンを渡してください。
+
+保管庫のファイル、パスフレーズ、パスワード、秘密が映ったスクリーンショットは、AI アシスタントに渡さないでください。
+
 ## 始め方
 
 Kagitaba の使い始め方は2通りあります。

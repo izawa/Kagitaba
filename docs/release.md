@@ -12,7 +12,7 @@
 
 ## 手順
 
-1. `Bundle/Info.plist` の `CFBundleShortVersionString`（版）と、`BrowserExtension/manifest.json` の `version` を同じ版に上げてコミットする。ビルド番号（`CFBundleVersion`）は `build.sh` がコミット数を入れ、ビルドしたコミットを `KagitabaCommit` に入れる。どちらも「Kagitaba について」に「版 (ビルド番号, コミット)」の形で出る。コミットしていない変更があると、コミットの後ろに「+」が付く。
+1. `Bundle/Info.plist` の `CFBundleShortVersionString`（版）と、`BrowserExtension/manifest.json` の `version` を同じ版に上げてコミットする。同じコミットで、そのバージョンで [ASSISTANTS.md 仕様の自己確認](assistants-self-check.md)をやり直して記録を書き換え、README の「AI アシスタントに尋ねる」にある準拠の宣言（まだなければ置く）と、例のバージョンを直す。資料はすべて手で書いているので、古さは機械では確かめない。機能を変える変更のなかで資料を直す決まりは、[.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) の「変更の方針」にある。ビルド番号（`CFBundleVersion`）は `build.sh` がコミット数を入れ、ビルドしたコミットを `KagitabaCommit` に入れる。どちらも「Kagitaba について」に「版 (ビルド番号, コミット)」の形で出る。コミットしていない変更があると、コミットの後ろに「+」が付く。
 2. 次のコマンドで、署名した dmg を作り、公証を通す。公証では dmg を Apple に送る。
 
    ```sh
@@ -38,6 +38,8 @@
    ```
 
    載せたあと、Releases のページから dmg を落とし、SHA-256 が控えたものと同じことを確かめる。
+
+7. タグから、利用者の AI アシスタント向けの資料が取れることを確かめる。`https://raw.githubusercontent.com/izawa/Kagitaba/v<バージョン>/ASSISTANTS.md` と、そこから読ませる資料が取れることを確かめ、[ASSISTANTS.md 仕様の自己確認](assistants-self-check.md)の M2 の行に結果を書く。この書き換えは、次のコミットとして `main` に入れる。
 
    アプリの「アップデートを確認…」は、最新のリリース（下書きと pre-release を除く）のタグ `v<バージョン>` と、その中の `Kagitaba-<バージョン>-<CPU>.dmg` と、GitHub が付ける SHA-256 の digest を読む。タグと dmg の名前はこの形のまま変えない。
 
