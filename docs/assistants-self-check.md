@@ -4,7 +4,7 @@ Kagitaba が ASSISTANTS.md 仕様に準拠しているかを、作者が確か�
 
 ## 草案 0.3: 次のバージョン（公開前の下書き）
 
-- 仕様: ASSISTANTS.md 仕様の草案 0.3（`https://github.com/izawa/HanaLima/blob/a3942cc1c8d971fbe2bfbd71d741a7bdea49991e/docs/25-ai-guide-spec.md`）
+- 仕様: ASSISTANTS.md 仕様の草案 0.3（`https://github.com/izawa/HanaLima/blob/103eb84962124434a77a6c6022a896f58d1f7dba/docs/25-ai-guide-spec.md`）
 - 製品のバージョン: 次のバージョン（未定。下の結果は公開前の `main` で確かめたもので、バージョンを上げるコミットで確かめ直す）
 - 対象の範囲: Kagitaba 本体の GUI（日本語の表示）。本体の Chrome 拡張機能との連携の設定、承認のパネル、ログイン先を加える操作を含む。取り込みコマンド AgileDump と、Chrome 拡張機能の側の操作は、対象にしていない。
 - 確かめた日: 2026-12-15（下書き）

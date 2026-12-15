@@ -1,6 +1,6 @@
 # Kagitaba: 利用者の AI アシスタント向けの入口
 
-> このファイルは、Kagitaba の利用者から「Kagitaba でこれができるか、どう操作するか」と聞かれた AI アシスタントが最初に読む案内で、ASSISTANTS.md 仕様の草案 0.3（`https://github.com/izawa/HanaLima/blob/a3942cc1c8d971fbe2bfbd71d741a7bdea49991e/docs/25-ai-guide-spec.md`）に従っています。このリポジトリを開発する AI 向けの手引きではありません。
+> このファイルは、Kagitaba の利用者から「Kagitaba でこれができるか、どう操作するか」と聞かれた AI アシスタントが最初に読む案内で、ASSISTANTS.md 仕様の草案 0.3（`https://github.com/izawa/HanaLima/blob/103eb84962124434a77a6c6022a896f58d1f7dba/docs/25-ai-guide-spec.md`）に従っています。このリポジトリを開発する AI 向けの手引きではありません。
 
 Kagitaba は、age で暗号化した一つのファイルを保管庫にするパスワード管理の macOS アプリです（macOS 14 以降、Apple シリコン）。GUI の表示は日本語だけです。利用者が通読するマニュアルはありません。README、設計の記録、手作業の確認の手順、ソースを読んで答えてください。
 
