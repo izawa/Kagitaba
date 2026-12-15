@@ -39,7 +39,7 @@
 
    載せたあと、Releases のページから dmg を落とし、SHA-256 が控えたものと同じことを確かめる。
 
-7. タグから、利用者の AI アシスタント向けの資料が取れることを確かめる。`https://raw.githubusercontent.com/izawa/Kagitaba/v<バージョン>/ASSISTANTS.md` と、そこから読ませる資料が取れることを確かめ、[ASSISTANTS.md 仕様の自己確認](assistants-self-check.md)の M2 の行に結果を書く。この書き換えは、次のコミットとして `main` に入れる。
+7. タグから、利用者の AI アシスタント向けの資料が取れることを確かめる。`https://raw.githubusercontent.com/izawa/Kagitaba/v<バージョン>/ASSISTANTS.md` と、そこから読ませる資料が取れることを確かめ、[ASSISTANTS.md 仕様の自己確認](assistants-self-check.md)の「公開したあとに足す確認」に、確かめた日と結果を書く。AI に答えさせて評価したときは、その結果も書く。この書き換えは、次のコミットとして `main` に入れ、公開したタグは書き換えない。必須の要件を満たしていないと分かったら、`main` の README の宣言を外し、記録に結果を書き、直したバージョンを公開する。
 
    アプリの「アップデートを確認…」は、最新のリリース（下書きと pre-release を除く）のタグ `v<バージョン>` と、その中の `Kagitaba-<バージョン>-<CPU>.dmg` と、GitHub が付ける SHA-256 の digest を読む。タグと dmg の名前はこの形のまま変えない。
 
