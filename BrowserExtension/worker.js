@@ -17,13 +17,18 @@ const messages = {
   bad_request: "Kagitaba が要求を受け付けませんでした",
 };
 
+const stoppedMessage = "ページがログインを処理しなかったので、送信を止めました";
+
 let running = false;
+/** 今の操作のあいだに、form.js が送信を止めたタブ。入力が成功しても、止めた説明を消さない。 */
+const stoppedTabs = new Set();
 
 chrome.action.onClicked.addListener((tab) => {
   if (running) return;
   running = true;
+  stoppedTabs.clear();
   fillOnce(tab)
-    .then((problem) => show(tab.id, problem))
+    .then((problem) => show(tab.id, problem ?? (stoppedTabs.has(tab.id) ? stoppedMessage : null)))
     .catch((error) => show(tab.id, error?.message ?? String(error)))
     .finally(() => { running = false; });
 });
@@ -33,6 +38,13 @@ function show(tabId, problem) {
   chrome.action.setBadgeText({ tabId, text: problem ? "!" : "" });
   chrome.action.setTitle({ tabId, title: problem ? `Kagitaba：${problem}` : "Kagitaba から入力" });
 }
+
+// method を書いていないフォームに入力したあと、ページのスクリプトが送信を処理しなかったので、form.js が送信を止めた。
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (message?.kagitaba !== "blocked" || !sender.tab) return;
+  stoppedTabs.add(sender.tab.id);
+  show(sender.tab.id, stoppedMessage);
+});
 
 /** 操作ごとの乱数（英数字と - と _ の32文字）。 */
 function token() {

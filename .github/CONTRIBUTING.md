@@ -17,7 +17,7 @@
 | `testdata/` | Go の試験に使う架空の旧保管庫 |
 | `tools/fixture/` | 手作業での動作確認に使う架空の保管庫を作るプログラム（`./build.sh fixture`） |
 | `tools/chrome-check/` | Chrome 拡張機能の実装前の確認に使った、使い捨ての部品。[docs/chrome-check.md](../docs/chrome-check.md) を参照 |
-| `tools/browser-check/` | Chrome 拡張機能の手作業の確認に使う、試験用のページと保管庫を作るスクリプト |
+| `tools/browser-check/` | Chrome 拡張機能の手作業の確認に使う、試験用のページと保管庫を作るスクリプト。フォームを調べるスクリプトを Chrome で確かめる `form-check.mjs` もここにある |
 | `tools/*.sh` | アイコンの生成（`make-art.sh`）、dmg の作成（`make-dmg.sh`）、配布物の署名と公証（`release.sh`）。[docs/release.md](../docs/release.md) を参照 |
 | `Bundle/` | アプリバンドルに同梱する `Info.plist`、アイコン、依存ライブラリのライセンス。`Art/` はアイコンと dmg の背景の原画（SVG）、`DMG/` は dmg に使う画像 |
 | `Tests/` | アプリの実行形式の試験（Swift） |

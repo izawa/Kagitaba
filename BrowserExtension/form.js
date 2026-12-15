@@ -14,6 +14,8 @@
   const formMethod = formGetter("method");
   const formElements = formGetter("elements");
   const ownerForm = (element) => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "form")?.get?.call(element) ?? null;
+  /** 挙げた属性を一つも書いていないか。 */
+  const omits = (element, ...names) => names.every((name) => !Element.prototype.hasAttribute.call(element, name));
 
   const usernameTypes = new Set(["text", "email", "tel"]);
 
@@ -48,20 +50,46 @@
     return target.protocol === "https:" && target.origin === origin && method === "post";
   }
 
-  /** フォームと、フォームに関連付いた送信ボタンのどれもが、同じオリジンに POST で送るか。
-   *  画像の送信ボタンは form.elements に含まれないので、文書全体から、関連付いたフォームで選ぶ。 */
-  function submitsSafely(form, origin) {
+  /** フォームの送信のしかた。入力してよい形でなければ null。
+   *  post：フォームと、フォームに関連付いた送信ボタンのどれもが、同じオリジンに POST で送る。
+   *  script：method も action も書いていない。ページのスクリプトが送信するものとして扱い、入力の前から送信を見張る（guard）。
+   *  画像の送信ボタンは form.elements に含まれないので、送信ボタンは文書全体から、関連付いたフォームで選ぶ。 */
+  function submission(form, origin) {
     const action = formAction.call(form);
     const method = formMethod.call(form);
-    if (!sendsHere(action, method, origin)) return false;
-    for (const button of document.querySelectorAll("button, input")) {
-      if (button.type !== "submit" && button.type !== "image") continue;
-      if (ownerForm(button) !== form) continue;
-      const target = button.hasAttribute("formaction") ? button.formAction : action;
-      const how = button.hasAttribute("formmethod") ? button.formMethod : method;
-      if (!sendsHere(target, how, origin)) return false;
-    }
-    return true;
+    const buttons = [...document.querySelectorAll("button, input")]
+      .filter((button) => (button.type === "submit" || button.type === "image") && ownerForm(button) === form);
+    const posts = sendsHere(action, method, origin) && buttons.every((button) => sendsHere(
+      omits(button, "formaction") ? action : button.formAction, omits(button, "formmethod") ? method : button.formMethod, origin));
+    if (posts) return "post";
+    return omits(form, "method", "action") && buttons.every((button) => omits(button, "formmethod", "formaction")) ? "script" : null;
+  }
+
+  /** 送信を見張る欄（script のフォームに入力した欄）。秘密は持たない。 */
+  const watched = new WeakSet();
+  let guarding = false;
+
+  /** script のフォームがそのまま GET で送信されると、name のある欄の値が、このページの URL に載る。その送信を止める。
+   *  ページのリスナーが先に送信を止めていれば、何もしない。name のない欄と空の欄は、送信されても値が URL に載らないので、止めない。
+   *  submit イベントが window まで届かない場合（ページが伝播を止めた、form.submit() を呼んだ）は止められない。 */
+  function guard(inputs) {
+    for (const input of inputs) watched.add(input);
+    if (guarding) return;
+    guarding = true;
+    addEventListener("submit", (event) => {
+      const form = event.target;
+      if (event.defaultPrevented || !(form instanceof HTMLFormElement)) return;
+      if (!fields(form).some((field) => watched.has(field) && field.name && field.value)) return;
+      // ページが送信の直前に POST に変えていれば、値は URL に載らない。
+      const button = event.submitter;
+      const method = button && !omits(button, "formmethod") ? button.formMethod : formMethod.call(form);
+      if (method !== "get") return;
+      event.preventDefault();
+      // 止めたことを、ツールバーのボタンに出す。拡張機能が入れ直されていれば、知らせずに済ませる。
+      try {
+        chrome.runtime.sendMessage({ kagitaba: "blocked" }).catch(() => {});
+      } catch {}
+    });
   }
 
   const hasToken = (element, token) => typeof element.autocomplete === "string" && element.autocomplete.split(/\s+/).includes(token);
@@ -109,8 +137,9 @@
       const tagged = taggedUsernames(form);
       if (tagged.length === 1 && usableUsername(tagged[0])) found = { username: tagged[0], password: null, fields: "username" };
     }
-    if (!found || !submitsSafely(form, origin)) return null;
-    return { form, ...found, usernameType: found.username?.type ?? null };
+    if (!found) return null;
+    const how = submission(form, origin);
+    return how && { form, ...found, usernameType: found.username?.type ?? null, submission: how };
   }
 
   /** 条件に合うログインフォームを一つだけ探す。 */
@@ -135,11 +164,11 @@
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  /** 控えたときと同じフォーム、同じ要素、同じ種類、同じ入力する欄のままか。 */
+  /** 控えたときと同じフォーム、同じ要素、同じ種類、同じ入力する欄、同じ送信のしかたのままか。 */
   function unchanged(origin, expected) {
     const now = examine(origin).found;
     return now && now.form === expected.form && now.username === expected.username && now.password === expected.password &&
-      now.usernameType === expected.usernameType && now.fields === expected.fields;
+      now.usernameType === expected.usernameType && now.fields === expected.fields && now.submission === expected.submission;
   }
 
   globalThis.kagitaba = {
@@ -167,6 +196,7 @@
       if ((expected.username && typeof username !== "string") || (expected.password && typeof password !== "string")) {
         return { ok: false, reason: "Kagitaba から入力する値が届きませんでした" };
       }
+      if (expected.submission === "script") guard([expected.username, expected.password].filter((field) => field));
       if (expected.username) {
         setValue(expected.username, username);
         // ユーザー名の欄のイベントでページがフォームや値を変えていれば、パスワードは書かない。

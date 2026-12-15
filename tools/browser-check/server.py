@@ -30,6 +30,28 @@ PAGES = {
 <label>パスワード<input name="password" type="password" autocomplete="current-password"></label><button type="submit">ログイン</button></form>
 <p id="origin"></p><script>document.getElementById("origin").textContent = "この文書のオリジン：" + window.origin;</script>"""),
 }
+
+# method も action も書いていないフォームの例（docs/manual-test.md の16節）。ページのスクリプトが送信するサイトの形である。
+NAMED = """<label>ユーザー名<input name="username" autocomplete="username"></label>
+<label>パスワード<input name="password" type="password" autocomplete="current-password"></label>"""
+HANDLED = """<p id="result"></p><script>document.querySelector("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  document.getElementById("result").textContent = "ページのスクリプトが送信を処理しました";
+});</script>"""
+PAGES.update({
+    "/script": page("スクリプトが送信するフォーム", f"<form>{NAMED}<button>ログイン</button></form>{HANDLED}"),
+    "/script-broken": page("スクリプトが動かなかったフォーム", f"<form>{NAMED}<button>ログイン</button></form>"),
+    "/script-unnamed": page("欄に name がないフォーム", """<form><label>ユーザー名<input autocomplete="username"></label>
+<label>パスワード<input type="password" autocomplete="current-password"></label><button>ログイン</button></form>"""),
+    "/script-username": page("送信ボタンのない、ユーザー名だけの画面",
+                             """<form><label>ユーザー名<input name="username" autocomplete="username"></label></form>"""),
+    "/script-post": page("送信の直前に POST に変えるフォーム", f"""<form>{NAMED}<button>ログイン</button></form>
+<script>document.querySelector("form").addEventListener("submit", (event) => {{ event.target.method = "post"; }});</script>"""),
+    "/script-stop": page("伝播を止めて、そのまま送信するフォーム", f"""<form>{NAMED}<button>ログイン</button></form>
+<script>document.querySelector("form").addEventListener("submit", (event) => event.stopPropagation());</script>"""),
+    "/get": page("GET と書いたフォーム", f'<form method="get">{NAMED}<button>ログイン</button></form>'),
+    "/script-action": page("action だけを書いたフォーム", f'<form action="/login">{NAMED}<button>ログイン</button></form>'),
+})
 # 文書を不透明なオリジンで動かすページ。URL のオリジンは同じでも、拡張機能は入力しない。
 SANDBOXED = {"/sandbox"}
 
@@ -44,7 +66,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
     def do_GET(self):
-        self.send(PAGES.get(self.path, PAGE), sandbox=self.path in SANDBOXED)
+        # GET で送信されたフォームの値（クエリ）は読まない。同じページを返すので、アドレスバーで URL を確かめられる。
+        path = self.path.split("?")[0]
+        self.send(PAGES.get(path, PAGE), sandbox=path in SANDBOXED)
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         # ユーザー名だけの画面の「次へ」は、パスワードだけの画面を返す。
