@@ -10,6 +10,8 @@ struct VaultView: View {
     /// 一覧の並べ方。この Mac で、どの保管庫にも共通に覚えておく。
     @AppStorage("entryOrder") private var order = EntryOrder.name
     @AppStorage("entryOrderAscending") private var ascending = true
+    /// 検索欄にカーソルがあるか。保管庫を開いた直後は、まず検索と絞り込みをするので、検索欄から始める。
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         Group {
@@ -127,6 +129,11 @@ struct VaultView: View {
             Label(session.url?.lastPathComponent ?? "保管庫", systemImage: "lock.doc")
                 .font(.headline).lineLimit(1).padding(.top, 16)
             TextField("タイトル、ウェブサイト、ユーザー名で検索", text: $session.search).textFieldStyle(.roundedBorder)
+                .focused($searchFocused)
+                .onAppear {
+                    // 開いた直後と、表示だけを隠すロックから戻ったとき。項目を編集している途中なら、編集中の欄のカーソルを奪わない。
+                    DispatchQueue.main.async { if session.draft == nil { searchFocused = true } }
+                }
             let undetermined = document.entries.filter { $0.shelf == .undetermined }.count
             Picker("表示", selection: $session.shelf) {
                 Text("項目").tag(Entry.Shelf.items)
