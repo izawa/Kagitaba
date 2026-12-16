@@ -27,13 +27,13 @@ Kagitaba でしたいことがあるときは、使っている AI アシスタ�
 たとえば次のように頼みます。
 
 ```text
-Kagitaba 0.8.5 を使っています。
-https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.5/ASSISTANTS.md を読んで、その指示に従って答えてください。
+Kagitaba 0.8.6 を使っています。
+https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.6/ASSISTANTS.md を読んで、その指示に従って答えてください。
 
 したいこと：
 ```
 
-このプロジェクトは、[ASSISTANTS.md 仕様 1.0](https://github.com/izawa/assistants.md/blob/v1.0/SPEC.ja.md)に準拠しています。作者がバージョン 0.8.5 の本体の GUI（日本語の表示）を対象に確かめました。入口は `https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.5/ASSISTANTS.md`、確かめた記録は [docs/assistants-self-check.md](docs/assistants-self-check.md) です。公開したあとの確認は、`main` の同じファイルに足します。推奨の要件のうち R1・R2・R5・R6・R8・R9・R10 を満たしています。
+このプロジェクトは、[ASSISTANTS.md 仕様 1.1](https://github.com/izawa/assistants.md/blob/v1.1/SPEC.ja.md)に準拠しています。作者がバージョン 0.8.6 の本体の GUI（日本語の表示）を対象に確かめました。入口は `https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.6/ASSISTANTS.md`、確かめた記録は [docs/assistants-self-check.md](docs/assistants-self-check.md) です。公開したあとの確認は、`main` の同じファイルに足します。推奨の要件のうち R1・R2・R5・R6・R8・R9・R10 を満たしています。R1 の配布物での確認は、公開したあとに記録に足します。
 
 0.8.1 以前の Kagitaba には、そのバージョンの入口がありません。その場合は、`https://raw.githubusercontent.com/izawa/Kagitaba/main/ASSISTANTS.md` と使っているバージョンを渡してください。
 
