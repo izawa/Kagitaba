@@ -2,6 +2,8 @@
 
 Kagitaba は、age で暗号化した保管庫を開き、項目を閲覧・追加・編集する macOS アプリです。保管庫のパスやファイル名は自由に選べます。アプリには age の暗号ライブラリを同梱しています。
 
+Kagitaba でしたいことがあるときは、使っている AI アシスタントに「`https://raw.githubusercontent.com/izawa/Kagitaba/v<バージョン>/ASSISTANTS.md` を読んで、Kagitaba <バージョン> で〜するにはどうするか教えて」と頼んでください。`ASSISTANTS.md` は AI 向けの案内で、読む資料とその読み方が書いてあります。バージョンはメニューの「Kagitaba について」に出ます。0.8.5 からは、メニューの「ヘルプ › 利用マニュアル…」で、バージョンを入れた頼み方の文面をコピーできます。詳しくは「[AI アシスタントに尋ねる](#ai-アシスタントに尋ねる)」にあります。
+
 ## インストール
 
 [GitHub の Releases](https://github.com/izawa/Kagitaba/releases/latest) から配布用の dmg（`Kagitaba-<バージョン>-<CPU>.dmg`）を落として開き、Kagitaba を Applications へドラッグします。dmg は Developer ID で署名し、Apple の公証を通したものです。配布する dmg は Apple シリコンの Mac（`arm64`）向けで、macOS 14 以降で動きます。Intel の Mac には配布していないので、使う場合はソースからビルドしてください。ソースからビルドする場合は「ビルドと検証」を見てください。
@@ -19,6 +21,8 @@ Kagitaba は、age で暗号化した保管庫を開き、項目を閲覧・追�
 - 入口の URL：`https://raw.githubusercontent.com/izawa/Kagitaba/v<バージョン>/ASSISTANTS.md`
 - 使っているバージョン（「Kagitaba」→「Kagitaba について」に出ます）
 - したいこと
+
+0.8.5 からは、メニューの「ヘルプ › 利用マニュアル…」を選ぶと、使っているバージョンと入口の URL を入れた文面が出ます。「文面をコピー」を押して AI アシスタントに貼り、最後の行にしたいことを書き足してください。自分でビルドしたものでは、コミットを入れ、`main` の入口を指す文面が出ます。
 
 たとえば次のように頼みます。
 

@@ -122,6 +122,7 @@ Chrome 拡張機能は、本体とは別にバージョンが進む部品です�
 | 加えたログイン先を消す | 加えたログイン先（Chrome 拡張機能） | `docs/manual-test.md`「16. Chrome 拡張機能からの入力」、`Sources/Views.swift` |
 | Kagitaba が起動していなくても Chrome から開く | Chrome から呼ばれたら Touch ID でこの保管庫を開く | `README.md`「Chrome 拡張機能から入力する」、`docs/browser-extension.md`「本体を起動して保管庫を開く」 |
 | 拡張機能のボタンに「!」が出た | 入力できるログインフォームがありません、ページがログインを処理しなかったので、送信を止めました | `docs/site-compatibility.md`、`README.md`「Chrome 拡張機能から入力する」の最後の段落 |
+| AI アシスタントへの頼み方の文面を得る | 利用マニュアル…、文面をコピー | `README.md`「AI アシスタントに尋ねる」、`docs/manual-test.md`「18. 利用マニュアル」 |
 | 新しいバージョンに入れ替える | アップデートを確認…、インストールして再起動 | `README.md`「アップデート」、`docs/manual-test.md`「17. アップデートの確認」 |
 | 安全かどうか、何を守るかを知る | セキュリティポリシー、既知の制約 | `.github/SECURITY.md`、`docs/browser-extension.md`「守るものと諦めるもの」 |
 

@@ -36,6 +36,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let updater = UpdateController()
     /// 「アップデートを確認…」のウインドウ。メインのウインドウとは別で、閉じても保管庫はロックしない。
     private var updateWindow: NSWindow?
+    /// 「利用マニュアル…」のウインドウ。閉じても保管庫はロックしない。
+    private var guideWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
@@ -92,6 +94,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         for (name, selector, key) in [("ペースト", "paste:", "v"), ("すべて選択", "selectAll:", "a")] {
             edit.addItem(withTitle: name, action: NSSelectorFromString(selector), keyEquivalent: key)
         }
+        let help = submenu("ヘルプ", in: menu)
+        command("利用マニュアル…", #selector(showAssistantGuide), "", in: help)
+        NSApp.helpMenu = help
         NSApp.mainMenu = menu
         let view = NSHostingView(rootView: VaultView(session: session))
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 630),
@@ -305,7 +310,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if [#selector(showAbout), #selector(checkForUpdates), #selector(openExtensionStore), #selector(revealBrowserExtension)].contains(item.action) { return true }   // 秘密を表示しないので、いつでも開ける
+        if [#selector(showAbout), #selector(checkForUpdates), #selector(showAssistantGuide), #selector(openExtensionStore), #selector(revealBrowserExtension)].contains(item.action) { return true }   // 秘密を表示しないので、いつでも開ける
         if item.action == #selector(toggleBrowserLink) {
             item.state = browserLink.running ? .on : .off
             return true
@@ -412,6 +417,20 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let commit = info["KagitabaCommit"] as? String ?? "?"
         NSApp.orderFrontStandardAboutPanel(options: [.version: "\(build), \(commit)"])
         NSApp.activate(ignoringOtherApps: true)
+    }
+    /// 「利用マニュアル…」。AI アシスタントへの頼み方の文面を出す。秘密を扱わないので、ロック中でも開ける。
+    @objc func showAssistantGuide() {
+        if guideWindow == nil {
+            let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "利用マニュアル"
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: AssistantGuideView())
+            window.center()
+            guideWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        guideWindow?.makeKeyAndOrderFront(nil)
     }
     /// 「アップデートを確認…」。選ぶたびに GitHub に一度問い合わせる（進行中なら何もしない）。秘密を扱わないので、ロック中でも開ける。
     @objc func checkForUpdates() {

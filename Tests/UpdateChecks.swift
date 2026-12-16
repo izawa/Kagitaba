@@ -13,6 +13,16 @@ extension RoundTrip {
             require(V(bad) == nil, "バージョンではない形：\(bad)")
         }
 
+        // 「利用マニュアル…」：配布したビルドはそのバージョンのタグの入口を、ほかは main の入口を指す。
+        typealias G = AssistantGuide
+        require(G.ref(version: "0.8.5", released: true) == "v0.8.5" && G.ref(version: "0.8.2", released: true) == "v0.8.2", "配布したビルドはタグの入口")
+        for (version, released) in [("0.8.5", false), ("0.8.1", true), ("0.8", true), ("?", true)] {
+            require(G.ref(version: version, released: released) == "main", "main の入口：\(version) \(released)")
+        }
+        require(G.entryURL(version: "0.8.5", released: true).absoluteString == "https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.5/ASSISTANTS.md", "入口の URL")
+        require(G.prompt(version: "0.8.5", commit: "abc1234", released: true) == "Kagitaba 0.8.5 を使っています。\nhttps://raw.githubusercontent.com/izawa/Kagitaba/v0.8.5/ASSISTANTS.md を読んで、その指示に従って答えてください。\n\nしたいこと：", "配布したビルドの文面")
+        require(G.prompt(version: "0.8.5", commit: "abc1234+", released: false) == "自分でビルドした Kagitaba（バージョン 0.8.5、コミット abc1234+）を使っています。\nhttps://raw.githubusercontent.com/izawa/Kagitaba/main/ASSISTANTS.md を読んで、その指示に従って答えてください。\n\nしたいこと：", "自分でビルドしたものの文面")
+
         let digest = String(repeating: "ab", count: 32)
         func json(tag: String = "v0.8.0", name: String = "Kagitaba-0.8.0-arm64.dmg",
                   url: String = "https://github.com/izawa/Kagitaba/releases/download/v0.8.0/Kagitaba-0.8.0-arm64.dmg",
