@@ -361,5 +361,5 @@ SPA のログインフォームには、`method` も `action` も書かず、ペ
 
 - iframe 内のフォーム。`activeTab` が権限を与えるのは最上位の文書のオリジンだけなので、別オリジンの iframe には入力できない。同じオリジンの iframe は対象にできるが、親子の文書、覆い、フォーカスの確かめが要るので見送った
 - 新しいログインの保存と変更の検出、TOTP
-- ウェブストアでの限定公開、Safari と Firefox
+- Safari と Firefox
 - `action` が `javascript:` の URL のフォーム。React（19 以降）は、スクリプトで送信するフォームの `action` に、送信されたらエラーを投げる `javascript:` の URL を入れる（mixi2 の例は「[入力できないサイトの記録](site-compatibility.md)」にある）。この形は、スクリプトが動かずに送信されても値が URL に載らない。ただし、`javascript:` の URL の中身はサイトごとに違い、エラーを投げるものだけを見分ける条件を決めていないので、見送った。`method` も `action` も書いていないフォームには対応した（「スクリプトが送信するフォーム」）
