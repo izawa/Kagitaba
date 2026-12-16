@@ -32,11 +32,13 @@
       <dt>Moves you off an old 1Password vault</dt>
       <dd>The bundled import tool reads an old 1Password vault (.agilekeychain) so you can move it over. You can also start with an empty vault.</dd>
       <dt>Opens with Touch ID</dt>
-      <dd>On a Mac you enroll, Touch ID opens the vault. So that you don't forget your passphrase, two weeks after you last confirmed the passphrase used for the enrollment, Kagitaba asks you to open the vault with it, then asks whether to renew the enrollment. It asks the same way if a change to the Mac's fingerprints makes the enrollment unusable. Turn on “起動したらこの保管庫を選ぶ” (select this vault at launch), and the vault is already selected when Kagitaba starts, so you can open it with the Touch ID button right away.</dd>
+      <dd>On a Mac you enroll, Touch ID opens the vault. So that you don't forget your passphrase, two weeks after you last confirmed the passphrase used for the enrollment, Kagitaba asks you to open the vault with it, then asks whether to renew the enrollment. It asks the same way if a change to the Mac's fingerprints makes the enrollment unusable. Turn on “起動したらこの保管庫を選ぶ” (select this vault at launch), and the vault is already selected when Kagitaba starts, so you can open it with the Touch ID button right away. The search field has focus when the vault opens, so you can start typing to narrow the list.</dd>
       <dt>Fills Chrome login forms</dt>
       <dd>Click the extension's button and approve one item in Kagitaba, and it fills the login form on the HTTPS page you're viewing. Every secret it hands over needs your approval.</dd>
       <dt>Updates from the menu</dt>
       <dd>When “アップデートを確認…” (Check for Updates) finds a new version, you can download it and swap it in right there. Before swapping, Kagitaba checks the download's SHA-256, the developer's Developer ID signature, and Apple's notarization.</dd>
+      <dt>Ask your AI assistant how to use it</dt>
+      <dd>There is no manual to read through. Choose “ヘルプ” → “利用マニュアル…” (Help → User Guide) to see a request that includes your version and the URL of the guide for AI assistants (<a href="https://github.com/izawa/Kagitaba/blob/main/ASSISTANTS.md">ASSISTANTS.md</a>). Click “文面をコピー” (Copy request), paste it into an AI assistant that can read web pages, and add what you want to do on the last line. The assistant reads the documents and the source code for that version to answer. Kagitaba only shows the request; it sends nothing anywhere. Never give your AI assistant your vault file, passphrase, passwords, or screenshots that show secrets.</dd>
       <dt>Locks when you step away</dt>
       <dd>Kagitaba locks after five minutes without use, on sleep and display sleep, when the screen locks, and when you switch users. With unsaved edits, it hides the screen and keeps your work. Values copied with the copy button are cleared from the clipboard after 30 seconds and on lock.</dd>
     </dl>
