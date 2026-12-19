@@ -9,7 +9,7 @@ const takeLimitMs = 10000;
 const approvalLimitMs = 150000;
 
 const messages = {
-  app_unavailable: "Kagitaba が起動していないか、連携を入れていません",
+  app_unavailable: "Kagitaba が起動していないか、連携を入れていません。Kagitaba を起動して保管庫を開き、「Kagitaba」メニューの「Chrome 拡張機能と連携する」にチェックを入れてください",
   locked: "Kagitaba の保管庫が開いていないか、ロックされています",
   busy: "Kagitaba がほかの処理の途中です",
   cancelled: "取り消しました",
