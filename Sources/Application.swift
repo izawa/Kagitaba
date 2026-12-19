@@ -310,10 +310,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if [#selector(showAbout), #selector(checkForUpdates), #selector(showAssistantGuide), #selector(openExtensionStore), #selector(revealBrowserExtension)].contains(item.action) { return true }   // 秘密を表示しないので、いつでも開ける
+        if [#selector(showAbout), #selector(checkForUpdates), #selector(showAssistantGuide)].contains(item.action) { return true }   // 秘密を表示しないので、いつでも開ける
+        // この3つは runModal で警告を出すことがあるので、添付のパネルや確認のシートを出しているあいだは選べない。
+        if [#selector(openExtensionStore), #selector(revealBrowserExtension)].contains(item.action) { return !session.sheetOpen }
         if item.action == #selector(toggleBrowserLink) {
             item.state = browserLink.running ? .on : .off
-            return true
+            return !session.sheetOpen
         }
         if item.action == #selector(lock), session.canCancelUnlock { return true }   // 照合中・復号中の解錠を取り消す
         if item.action == #selector(toggleAutoOpen) {
@@ -337,7 +339,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if item.action == #selector(toggleTouchIDUnlock) {
             item.state = session.touchIDUnlockEnabled ? .on : .off
-            return session.canToggleTouchIDUnlock && session.preview == nil && session.draft == nil
+            return session.canToggleTouchIDUnlock && session.preview == nil && session.draft == nil && !session.sheetOpen
         }
         if item.action == #selector(copySelection(_:)) || item.action == #selector(cutSelection(_:)) {
             let cut = item.action == #selector(cutSelection(_:))
@@ -347,11 +349,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return !session.screenLocked && target != nil
         }
         if session.screenLocked { return false }
-        guard !session.busy, !session.changingPassphrase, !session.creatingVault, session.draft == nil else { return false }
+        guard !session.busy, !session.changingPassphrase, !session.creatingVault, session.draft == nil, !session.sheetOpen else { return false }
         if session.preview != nil { return item.action == #selector(lock) }
         switch item.action {
         case #selector(changePassphrase): return session.canChangePassphrase
-        case #selector(choose), #selector(clearReferences): return true
+        case #selector(choose): return !session.verifyingBiometrics
+        case #selector(clearReferences): return true
         case #selector(createVault): return session.canCreateVault
         case #selector(save): return session.dirty
         default: return session.document != nil

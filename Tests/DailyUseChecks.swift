@@ -56,8 +56,12 @@ extension RoundTrip {
         session.unlock(password)
         try await settle()
         session.selectFirstItem()
+        session.startEdit(reveal: true)
+        require(session.draft?.reveal == true, "値を表示していた項目の編集は、値を表示して始める")
+        session.draft = nil
         session.startEdit()
         guard let draft = session.draft else { fatalError("編集開始") }
+        require(!draft.reveal, "値を伏せていた項目の編集は、値を伏せて始める")
         draft.title = "入力途中の題名"
         session.requestAutoLock()
         require(session.screenLocked && session.document != nil && session.draft === draft && session.presentedDraft == nil, "編集シートを閉じて Draft を残す")

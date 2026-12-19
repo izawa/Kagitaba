@@ -92,8 +92,9 @@ final class UpdateController: ObservableObject {
         let work = AppUpdate.newWorkDir()
         let installed = self.installed
         task = Task {
-            // どの試みも、自分のフォルダ（dmg、つないだ場所）を消す。
-            defer { AppUpdate.cleanUp(workDir: work) }
+            // どの試みも、自分のフォルダ（dmg、つないだ場所）を消す。hdiutil の終了を待つので、メインのスレッドでは実行しない。
+            // 終わる前にアプリを終了したときは、次の起動時の removeAbandonedWork が消す。
+            defer { Task.detached(priority: .utility) { AppUpdate.cleanUp(workDir: work) } }
             do {
                 try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let dmg = work.appendingPathComponent(asset.name)

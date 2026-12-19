@@ -174,7 +174,10 @@ final class VaultSession: ObservableObject {
     private var lockedAutomatically = false
     /// Touch ID で開けなかった保管庫と、その理由。次にその保管庫をパスフレーズで開いたとき、登録を更新するかたずねる。
     private var pendingRenewals: [URL: EnrollmentUpdate] = [:]
-    private var attachmentPanel: NSSavePanel?
+    /// ウインドウにシートとして出している、保存先やファイルを選ぶパネルか、添付の確認。
+    private var modalSheet: NSWindow?
+    /// シートを出している間は、メニューやボタンから別のパネルや確認を始めない。
+    var sheetOpen: Bool { modalSheet != nil }
     private var autoLockRequested = false
     private var key = Data()
     private var version: SHA256.Digest?
@@ -232,7 +235,7 @@ final class VaultSession: ObservableObject {
     /// 処理の途中かシートやパネルを開いていれば busy、保管庫を開いていなければ locked。
     var readiness: Readiness {
         if screenLocked { return .locked }
-        if busy || verifyingBiometrics || draft != nil || preview != nil || changingPassphrase || creatingVault || attachmentPanel != nil || NSApp?.modalWindow != nil {
+        if busy || verifyingBiometrics || draft != nil || preview != nil || changingPassphrase || creatingVault || modalSheet != nil || NSApp?.modalWindow != nil {
             return .busy
         }
         return document == nil ? .locked : .ready
@@ -290,11 +293,12 @@ final class VaultSession: ObservableObject {
         panel.title = "空の保管庫を作る"
         panel.message = "新しい保管庫の名前と保存先を指定してください。既存のファイルは上書きしません。"
         panel.nameFieldStringValue = "保管庫.age"
-        guard panel.runModal() == .OK, let target = panel.url else { return }
-        // パネルの表示中に自動ロックや取り消しがあれば作らない。
-        guard creatingVault, !busy, document == nil else { return }
-        creatingVault = false
-        createVault(at: target, password: password)
+        chooseURL(panel) { [weak self] target in
+            // パネルの表示中に自動ロックや取り消しがあれば作らない。
+            guard let self, self.creatingVault, !self.busy, self.document == nil else { return }
+            self.creatingVault = false
+            self.createVault(at: target, password: password)
+        }
     }
 
     /// 空の保管庫を暗号化して新しいファイルに書き、開いた状態にする。失敗したときは以前の状態を保つ。
@@ -345,7 +349,8 @@ final class VaultSession: ObservableObject {
     }
 
     func choose() {
-        guard !busy, !screenLocked, !changingPassphrase, !creatingVault, preview == nil, draft == nil else { return }
+        // 指紋の照合中にパネルを出すと、照合のパネルと重なる。照合は ⌘L で取り消せる。
+        guard !busy, !verifyingBiometrics, !screenLocked, !changingPassphrase, !creatingVault, preview == nil, draft == nil, !sheetOpen else { return }
         let panel = NSOpenPanel()
         panel.prompt = "選択"
         panel.message = "Kagitaba の保管庫（AgileDump で書き出したものを含む）を選んでください。"
@@ -424,7 +429,7 @@ final class VaultSession: ObservableObject {
     }
 
     func save(asCopy: Bool) {
-        guard !busy, !screenLocked, !changingPassphrase, preview == nil, draft == nil, document != nil, let currentURL = url else { return }
+        guard !busy, !screenLocked, !changingPassphrase, preview == nil, draft == nil, !sheetOpen, document != nil, let currentURL = url else { return }
         var target = currentURL
         if asCopy {
             let panel = NSSavePanel()
@@ -489,8 +494,9 @@ final class VaultSession: ObservableObject {
     }
 
     /// new に種類を渡すと、その雛形で新しい項目を作る下書きを開く。保管庫には適用するまで足さない。
-    func startEdit(new template: ItemTemplate? = nil, raw: Bool = false) {
-        guard !busy, !screenLocked, !changingPassphrase, preview == nil, draft == nil, let doc = document else { return }
+    /// reveal には、項目の表示で「値を表示」を入れているかを渡す。入れていれば、編集のシートも値を表示した状態で始める。
+    func startEdit(new template: ItemTemplate? = nil, raw: Bool = false, reveal: Bool = false) {
+        guard !busy, !screenLocked, !changingPassphrase, preview == nil, draft == nil, !sheetOpen, let doc = document else { return }
         do {
             if let template {
                 let details = String(decoding: try JSONSerialization.data(withJSONObject: template.details), as: UTF8.self)
@@ -498,17 +504,45 @@ final class VaultSession: ObservableObject {
             } else if let entry = current, entry.editable {
                 draft = Draft(row: entry.id, title: entry.title, website: entry.website, details: try doc.details(entry.id), rawMode: raw,
                               loginOrigins: entry.loginOrigins, uuid: entry.uuid, attachments: doc.linkedAttachments[entry.id] ?? [])
+                draft?.reveal = reveal
             }
         } catch { fail(error) }
     }
 
-    /// モーダルパネルを開いている間もロックの要求が届く。閉じたあとに以前の選択を使わない。
-    private func chooseAttachmentURL(_ panel: NSSavePanel) -> URL? {
+    /// シートのボタンから出すパネルと確認は、手前のウインドウのシートとして出す。
+    /// シートのボタンから runModal で出すと、パネルを動かしたあとに操作を受け付けなくなる。
+    /// 出している間もロックの要求が届くので、閉じたあとは、要求が無かった場合だけ続きを行う。
+    /// 確認に続けてパネルを出すときは、確認を出したウインドウを window に渡す。
+    private func presentSheet(_ sheet: NSWindow, on window: NSWindow?, begin: (NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void,
+                                        then: @escaping (NSApplication.ModalResponse, NSWindow) -> Void) {
+        guard modalSheet == nil, let window = window ?? NSApp?.keyWindow else { return }
         let generation = lockRequests
-        attachmentPanel = panel
-        defer { attachmentPanel = nil }
-        guard panel.runModal() == .OK, generation == lockRequests else { return nil }
-        return panel.url
+        modalSheet = sheet
+        begin(window) { [weak self] response in
+            guard let self else { return }
+            guard self.modalSheet === sheet else { return }
+            self.modalSheet = nil
+            guard generation == self.lockRequests else { return }
+            then(response, window)
+        }
+    }
+
+    private func chooseURL(_ panel: NSSavePanel, on window: NSWindow? = nil, then: @escaping (URL) -> Void) {
+        presentSheet(panel, on: window, begin: { panel.beginSheetModal(for: $0, completionHandler: $1) }) { response, _ in
+            if response == .OK, let url = panel.url { then(url) }
+        }
+    }
+
+    private func confirmAttachment(_ alert: NSAlert, then: @escaping (NSWindow) -> Void) {
+        presentSheet(alert.window, on: nil, begin: { alert.beginSheetModal(for: $0, completionHandler: $1) }) { response, window in
+            if response == .alertSecondButtonReturn { then(window) }
+        }
+    }
+
+    private func dismissSheet() {
+        guard let sheet = modalSheet else { return }
+        modalSheet = nil
+        if let panel = sheet as? NSSavePanel { panel.cancel(nil) } else { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
     }
 
     func chooseAttachment() {
@@ -521,8 +555,10 @@ final class VaultSession: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.resolvesAliases = false
-        guard let url = chooseAttachmentURL(panel), self.draft === draft else { return }
-        readAttachment(url)
+        chooseURL(panel) { [weak self] url in
+            guard let self, self.draft === draft else { return }
+            self.readAttachment(url)
+        }
     }
 
     func readAttachment(_ url: URL) {
@@ -545,14 +581,15 @@ final class VaultSession: ObservableObject {
 
     func confirmRemoval(_ file: VaultAttachment) {
         guard !busy, !screenLocked, let draft, current?.shelf != .trash, file.source == .vault else { return }
-        let generation = lockRequests
         let alert = NSAlert()
         alert.messageText = "「\(file.name)」を取り除きますか？"
         alert.informativeText = "「変更を適用」で項目から取り除かれます。保存後も、直近 \(VaultFile.backupGenerations) 世代までのバックアップに残ることがあります。"
         alert.addButton(withTitle: "キャンセル")
         alert.addButton(withTitle: "取り除く")
-        guard alert.runModal() == .alertSecondButtonReturn, generation == lockRequests, self.draft === draft else { return }
-        draft.removeAttachment(file)
+        confirmAttachment(alert) { [weak self] _ in
+            guard let self, !self.busy, self.draft === draft else { return }
+            draft.removeAttachment(file)
+        }
     }
 
     func exportAttachment(_ file: VaultAttachment) {
@@ -564,19 +601,23 @@ final class VaultSession: ObservableObject {
         alert.informativeText = file.exportWarning
         alert.addButton(withTitle: "キャンセル")
         alert.addButton(withTitle: "書き出す…")
-        guard alert.runModal() == .alertSecondButtonReturn, generation == vaultGeneration else { return }
-        let panel = NSSavePanel()
-        panel.prompt = "書き出す"
-        panel.message = "既存のファイルは上書きできません。新しい名前を指定してください。"
-        panel.nameFieldStringValue = file.suggestedName
-        guard let url = chooseAttachmentURL(panel), generation == vaultGeneration else { return }
-        busyMessage = "添付ファイルを書き出しています"
-        busy = true
-        Task {
-            defer { finishBusy() }
-            do { try await AttachmentFile.export(record, to: url) }
-            catch VaultError.write { message = "添付ファイルを書き出せませんでした。保存先の権限、空き容量、ファイル名を確認してください。" }
-            catch { fail(error) }
+        confirmAttachment(alert) { [weak self] window in
+            guard let self, generation == self.vaultGeneration else { return }
+            let panel = NSSavePanel()
+            panel.prompt = "書き出す"
+            panel.message = "既存のファイルは上書きできません。新しい名前を指定してください。"
+            panel.nameFieldStringValue = file.suggestedName
+            self.chooseURL(panel, on: window) { [weak self] url in
+                guard let self, generation == self.vaultGeneration, self.readiness == .ready else { return }
+                self.busyMessage = "添付ファイルを書き出しています"
+                self.busy = true
+                Task {
+                    defer { self.finishBusy() }
+                    do { try await AttachmentFile.export(record, to: url) }
+                    catch VaultError.write { self.message = "添付ファイルを書き出せませんでした。保存先の権限、空き容量、ファイル名を確認してください。" }
+                    catch { self.fail(error) }
+                }
+            }
         }
     }
 
@@ -665,7 +706,7 @@ final class VaultSession: ObservableObject {
     /// 無操作、スリープ、画面ロックで呼ぶ。未保存の編集があれば画面だけを隠し、なければロックする。
     func requestAutoLock() {
         lockRequests += 1
-        attachmentPanel?.cancel(nil)
+        dismissSheet()
         cancelBiometrics()
         clipboard.clear()
         // 別名で保存や新しい保管庫の保存先のパネル、破棄の確認を開いていれば取り消す。
@@ -924,8 +965,10 @@ final class VaultSession: ObservableObject {
     }
 
     func canClose() -> Bool {
-        guard !busy || unlocking, !screenLocked, !changingPassphrase, !creatingVault, draft == nil else { NSSound.beep(); return false }
+        guard !busy || unlocking, !screenLocked, !changingPassphrase, !creatingVault, draft == nil, !sheetOpen else { NSSound.beep(); return false }
         guard dirty else { return true }
+        // 添付のプレビューのシートの上に runModal で確認を出すと、動かしたあとに操作を受け付けなくなる。先にプレビューを閉じてもらう。
+        guard preview == nil else { NSSound.beep(); return false }
         let alert = NSAlert()
         alert.messageText = "未保存の変更があります"
         alert.informativeText = "変更を残すには、編集に戻って「保存」を選んでください。"
@@ -938,7 +981,7 @@ final class VaultSession: ObservableObject {
     func lock() {
         guard !busy || unlocking else { return }
         lockRequests += 1
-        attachmentPanel?.cancel(nil)
+        dismissSheet()
         cancelBiometrics()
         clipboard.clear()
         screenLocked = false

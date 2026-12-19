@@ -64,6 +64,7 @@ struct VaultView: View {
                                 .disabled(session.verifyingBiometrics)
                         }
                         Button("別の保管庫を選ぶ") { password = ""; session.choose() }.buttonStyle(.link)
+                            .disabled(session.verifyingBiometrics)
                     } else {
                         Text("保管庫を開くか、空の保管庫を作って使い始めます。").foregroundStyle(.secondary)
                         HStack {
@@ -299,7 +300,7 @@ private struct EntryView: View {
             RescueNotes(entry: entry)
             if entry.editable {
                 HStack {
-                    Button("編集") { session.startEdit() }
+                    Button("編集") { session.startEdit(reveal: revealed) }
                     Toggle("値を表示", isOn: $revealed).toggleStyle(.checkbox)
                     Spacer()
                     Menu {
