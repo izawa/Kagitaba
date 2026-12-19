@@ -4,8 +4,15 @@ import Darwin
 
 enum VaultError: LocalizedError {
     case unreadable, format, unlock, seal, invalidDetails, conflict, exists, duplicate, write, busy, durability, limit, backup, reservedName
+    case attachmentLimit, attachmentCapacity, attachmentParent, attachmentDuplicate, attachmentData, attachmentACL
     var errorDescription: String? {
         switch self {
+        case .attachmentLimit: return "1 ファイルの上限は 4 MiB です。"
+        case .attachmentCapacity: return "添付を加えると、復号した保管庫の大きさが 255 MiB を超えます。"
+        case .attachmentParent: return "この項目には識別子がないため、ファイルを追加できません。"
+        case .attachmentDuplicate: return "同じ識別子の項目が複数あるため、ファイルを追加できません。"
+        case .attachmentData: return "添付のデータを読み取れません。"
+        case .attachmentACL: return "保存先のフォルダのアクセス権（ACL）により、ほかの利用者もファイルを読める可能性があります。別のフォルダを選んでください。"
         case .unreadable: return "通常のローカルファイルを選び、読み取り権限を確認してください。"
         case .format: return "AgileDump のスキーマ 1 または 2 の保管庫を開いてください。"
         case .unlock: return "復号できません。アーカイブ用のパスフレーズとファイルを確認してください。"
@@ -18,7 +25,7 @@ enum VaultError: LocalizedError {
         case .busy: return "保存先のフォルダがロックされています。ほかの Kagitaba が保存している可能性があります。少し待ってから保存し直してください。"
         case .durability: return "保存先を更新しましたが、ディスクとの同期に失敗しました。別名で保存して確認してください。"
         case .limit: return "このアプリで扱える保管庫の上限は 256 MiB です。"
-        case .reservedName: return "「.kagitaba.lock」と、「.kagitaba-」で始まり「.partial」で終わる名前は、Kagitaba がロックと一時ファイルに使うので、保管庫には使えません。別の名前を指定してください。"
+        case .reservedName: return "この名前は Kagitaba がロックファイルや一時ファイルに使います。別の名前を指定してください。"
         case .backup: return "バックアップを作れなかったので、保管庫を更新していません。保存先のフォルダの権限と空き容量を確認してください。編集内容は「別名で保存」で残せます。"
         }
     }
@@ -217,8 +224,12 @@ struct VaultDocument {
     private(set) var linkedAttachments: [Int: [VaultAttachment]] = [:]
 
     init(_ data: Data) throws {
+        try self.init(lines: data.split(separator: 10).map { Data($0) })
+    }
+
+    private init(lines: [Data]) throws {
         let decoder = JSONDecoder()
-        lines = data.split(separator: 10).map { Data($0) }
+        self.lines = lines
         guard lines.count >= 2 else { throw VaultError.format }
         var attachmentIndex = AttachmentIndex()
         for (i, line) in lines.enumerated() {
@@ -276,7 +287,7 @@ struct VaultDocument {
     }
 
     func previewRecord(_ attachment: VaultAttachment, for entry: Entry) -> Data? {
-        guard linkedAttachments[entry.id]?.contains(where: { $0.id == attachment.id && $0.hasCandidate }) == true else { return nil }
+        guard attachment.available, linkedAttachments[entry.id]?.contains(attachment) == true else { return nil }
         return lines[attachment.id]
     }
 
@@ -306,9 +317,10 @@ struct VaultDocument {
 
     static func seconds(_ time: Date) -> Int { Int(time.timeIntervalSince1970.rounded(.down)) }
 
+    static func makeID() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "") }
+
     /// 種類を選んで新しい項目を作る。種類は Kagitaba 独自のフィールド vault_category に書く。at を渡すと、作成日時と更新日時に書く。
-    mutating func add(_ template: ItemTemplate = .login, at time: Date? = nil) throws -> Int {
-        let uuid = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    mutating func add(_ template: ItemTemplate = .login, at time: Date? = nil, uuid: String = Self.makeID()) throws -> Int {
         let id = lines.count - 1
         var row: [String: Any] = ["kind": "item", "status": "recovered", "id": uuid, "vault_title": "新規項目",
                                   "vault_category": template.typeName, "details": template.details]
@@ -320,7 +332,38 @@ struct VaultDocument {
         return id
     }
 
-    /// ゴミ箱の項目の行を取り除く。画面でその項目に関連付けている添付の行と、
+    /// 関連付けと同じく、大文字と小文字を区別せずに親を確かめる。
+    func checkAttachmentParent(_ uuid: String, row: Int?) throws {
+        guard !uuid.isEmpty else { throw VaultError.attachmentParent }
+        let key = uuid.uppercased()
+        guard !entries.contains(where: { $0.id != row && $0.uuid.uppercased() == key }) else { throw VaultError.attachmentDuplicate }
+        if let row {
+            guard let entry = entries.first(where: { $0.id == row }), entry.uuid == uuid, entry.editable,
+                  entry.shelf != .trash else { throw VaultError.format }
+        }
+    }
+
+    /// 項目を編集したあとの行と、下書きの添付を含めて数える。取り除くだけなら通常の上限を使う。
+    func checkAttachments(for row: Int, adding: [PendingAttachment], removing: Set<Int>) throws {
+        guard let entry = entries.first(where: { $0.id == row }) else { throw VaultError.format }
+        try checkAttachmentParent(entry.uuid, row: row)
+        let removable = (linkedAttachments[row] ?? []).filter { $0.source == .vault }.map(\.id)
+        guard adding.allSatisfy({ $0.parent == entry.uuid }), removing.isSubset(of: removable) else { throw VaultError.format }
+        guard !adding.isEmpty else { return }
+        let size = Self.serializedSize(lines) + adding.reduce(0) { $0 + $1.line.count + 1 }
+            - removing.reduce(0) { $0 + lines[$1].count + 1 }
+        guard size <= 255 * 1024 * 1024 else { throw VaultError.attachmentCapacity }
+    }
+
+    /// 添付をまとめて変え、編集した項目の新しい行番号を返す。
+    mutating func changeAttachments(for row: Int, adding: [PendingAttachment], removing: Set<Int>) throws -> Int {
+        guard !adding.isEmpty || !removing.isEmpty else { return row }
+        try checkAttachments(for: row, adding: adding, removing: removing)
+        try rebuild(removing: removing, adding: adding.map(\.line))
+        return row - removing.filter { $0 < row }.count
+    }
+
+    /// ゴミ箱の項目の行を取り除く。その項目に関連付けている添付の行と、
     /// その添付と同じ識別子の定義・アイコンの行も取り除く。
     mutating func remove(_ id: Int) throws {
         guard let entry = entries.first(where: { $0.id == id }), entry.editable, entry.shelf == .trash else { throw VaultError.format }
@@ -340,10 +383,15 @@ struct VaultDocument {
             if let row = try? JSONDecoder().decode(Sidecar.self, from: line), ["definition", "icon"].contains(row.kind),
                let key = row.key, keys.contains(key) { removed.insert(i) }
         }
-        // 行番号が変わるので、残った行から作り直す。失敗したときは元の状態を保つ。
-        var rest = self
-        rest.lines = lines.enumerated().filter { !removed.contains($0.offset) }.map(\.element)
-        self = try VaultDocument(rest.serialized())
+        try rebuild(removing: removed)
+    }
+
+    /// 行番号が変わるので、項目と添付の対応を作り直す。失敗したときは元の状態を保つ。
+    private mutating func rebuild(removing: Set<Int>, adding: [Data] = []) throws {
+        var rows = lines.enumerated().compactMap { removing.contains($0.offset) ? nil : $0.element }
+        rows.insert(contentsOf: adding, at: rows.count - 1)
+        guard Self.serializedSize(rows) <= VaultCodec.limit else { throw VaultError.limit }
+        self = try VaultDocument(lines: rows)
     }
 
     /// details.fields のうち、designation（なければ name）が username の文字列値。
@@ -365,8 +413,10 @@ struct VaultDocument {
         return fields.compactMap { ($0.designation ?? $0.name) == "username" ? $0.value : nil }
     }
 
+    private static func serializedSize(_ lines: [Data]) -> Int { lines.reduce(0) { $0 + $1.count + 1 } }
+
     func serialized() throws -> Data {
-        let count = lines.reduce(0) { $0 + $1.count + 1 }
+        let count = Self.serializedSize(lines)
         guard count <= VaultCodec.limit else { throw VaultError.limit }
         var result = Data(capacity: count)
         for line in lines { result.append(line); result.append(10) }
@@ -380,16 +430,16 @@ enum VaultFile {
         return try read(at: AT_FDCWD, name: url.path)
     }
 
-    private static func read(at directory: Int32, name: String) throws -> Data {
+    static func read(at directory: Int32, name: String, limit: Int = VaultCodec.limit, exceeded: VaultError = .limit) throws -> Data {
         let fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw VaultError.unreadable }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw VaultError.unreadable }
-        guard info.st_size <= VaultCodec.limit else { throw VaultError.limit }
+        guard info.st_size <= limit else { throw exceeded }
         var result = Data()
         while let chunk = try file.read(upToCount: 1 << 20), !chunk.isEmpty {
-            guard result.count + chunk.count <= VaultCodec.limit else { throw VaultError.limit }
+            guard result.count + chunk.count <= limit else { throw exceeded }
             result.append(chunk)
         }
         return result
@@ -471,8 +521,8 @@ enum VaultFile {
     /// 保存の排他に使うロックファイルの名前。フォルダごとに一つ置き、消さない。
     private static let lockName = ".kagitaba.lock"
 
-    /// 保管庫の保存先に使えない名前（一時ファイルとロックファイル）か。大文字と小文字を区別しないボリュームに備えて小文字で比べる。
-    private static func isReserved(_ name: String) -> Bool {
+    /// 保管庫の保存や添付の書き出しに使えない名前か。大文字と小文字を区別しないボリュームに備えて小文字で比べる。
+    static func isReserved(_ name: String) -> Bool {
         let lower = name.lowercased()
         return lower == lockName || isPartial(lower)
     }

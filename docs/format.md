@@ -46,7 +46,7 @@ Kagitaba は、上記のアーカイブを日常的に使う保管庫として�
 
 | フィールド | 書き込む契機 | 内容 |
 |---|---|---|
-| `vault_title` | 項目の編集を適用したとき | 編集後のタイトル。表示では `source_base64` 内の `title` より優先する |
+| `vault_title` | 項目か添付の変更を適用したときだけ書き込む | 編集後のタイトル。表示では `source_base64` 内の `title` より優先する |
 | `vault_url` | 項目の編集でウェブサイトを変えたとき | 編集後のウェブサイト。表示では `source_base64` 内の `location` より優先する |
 | `vault_url_confirmed` | 項目の編集でウェブサイトを変えたとき | `true`。利用者がウェブサイトを書いた印。Chrome 拡張機能の照合には、この印がある項目か、`vault_url` が `location` と違う項目のウェブサイトだけを使う |
 | `deleted` | ゴミ箱への移動と復元 | 現在のゴミ箱状態。救出時の値を上書きする |
@@ -54,9 +54,9 @@ Kagitaba は、上記のアーカイブを日常的に使う保管庫として�
 | `vault_category` | Kagitaba で項目を追加したとき | 項目の種類。`webforms.WebForm`、`securenotes.SecureNote`、`wallet.financial.CreditCard`、`wallet.computer.License` は、旧 1Password の `typeName` と同じ文字列。無線 LAN の `wireless.Router` は、旧 1Password の実例で確かめていない、Kagitaba が決めた名前 |
 | `vault_login_origins` | Chrome 拡張機能の承認の画面でログイン先を加えたとき、編集画面でログイン先を削除したとき | 項目に加えたログイン先。`https://` とホスト名（小文字、国際化ドメインは Punycode）と、既定でないときだけ `:` とポート番号をつないだ文字列の配列。空になったらキーを消す |
 | `vault_created_at` | Kagitaba で項目を追加したとき | 作成日時。1970年1月1日 UTC からの秒数（整数） |
-| `vault_updated_at` | 項目を追加したとき、項目の中身を実際に変えたとき | 更新日時。形は `vault_created_at` と同じ。タイトル、ウェブサイト、欄、ノート、詳細 JSON、ログイン先を変えたとき、ゴミ箱へ移したとき・戻したときに書く。編集を適用しても、何も変えていなければ書かない |
+| `vault_updated_at` | 項目を追加したとき、項目の中身を実際に変えたとき | 更新日時。形は `vault_created_at` と同じ。タイトル、ウェブサイト、欄、ノート、詳細 JSON、ログイン先、添付を変えたとき、ゴミ箱へ移したとき・戻したときに書く。編集を適用しても、何も変えていなければ書かない |
 
-`vault_title`、`vault_url`、`vault_url_confirmed`、`vault_category`、`vault_login_origins`、`vault_created_at`、`vault_updated_at` は Kagitaba 独自のフィールドである。作成日時と更新日時は一覧の並べ替えにだけ使う。参照日時は保管庫に書かない（この Mac の Kagitaba の設定に、保管庫のパスと項目の識別子のハッシュで記録する）。`vault_created_at`・`vault_updated_at` がない項目は、`source_base64` 内の `createdAt`・`updatedAt`（直下になければ `openContents` の中。1Password の Agile Keychain が書く Unix 秒）を使う。どちらもないか、1 から 253402300799 までの整数でなければ、日時なしとして扱う。0.6.1 までの Kagitaba は、このキーを読まないが残す（その版で編集しても更新日時は変わらない）。`vault_login_origins` が文字列の配列でない項目では、ログイン先を加えることも削除することもできない（壊れた値を黙って上書きしない）。編集を適用すると、値を変えていなくても `vault_title` を書き込む。`vault_url` は、ウェブサイトを変えたときだけ書き込む（以前の版は、値を変えていなくても書き込んでいた）。`source_base64` は書き換えないので、救出時のタイトルとウェブサイトはそこに残る。種類の表示は `source_base64` 内の `typeName` を優先し、それがない項目（Kagitaba で追加した項目）だけ `vault_category` を使う。編集できるかどうかは `vault_category` に関係なく、`source_base64` 内の種別で決める。
+`vault_title`、`vault_url`、`vault_url_confirmed`、`vault_category`、`vault_login_origins`、`vault_created_at`、`vault_updated_at` は Kagitaba 独自のフィールドである。作成日時と更新日時は一覧の並べ替えにだけ使う。参照日時は保管庫に書かない（この Mac の Kagitaba の設定に、保管庫のパスと項目の識別子のハッシュで記録する）。`vault_created_at`・`vault_updated_at` がない項目は、`source_base64` 内の `createdAt`・`updatedAt`（直下になければ `openContents` の中。1Password の Agile Keychain が書く Unix 秒）を使う。どちらもないか、1 から 253402300799 までの整数でなければ、日時なしとして扱う。0.6.1 までの Kagitaba は、このキーを読まないが残す（そのバージョンで編集しても更新日時は変わらない）。`vault_login_origins` が文字列の配列でない項目では、ログイン先を加えることも削除することもできない（壊れた値を黙って上書きしない）。項目や添付に変更があるときだけ、適用時に `vault_title` が書き込まれる。`vault_url` は、ウェブサイトを変えたときだけ書き込む（以前のバージョンでは、値を変えていなくても書き込んでいた）。`source_base64` は書き換えないので、救出時のタイトルとウェブサイトはそこに残る。種類の表示は `source_base64` 内の `typeName` を優先し、それがない項目（Kagitaba で追加した項目）だけ `vault_category` を使う。編集できるかどうかは `vault_category` に関係なく、`source_base64` 内の種別で決める。
 
 ### 追加した欄
 
@@ -74,7 +74,7 @@ Kagitaba で項目を追加すると、編集画面で「変更を適用」し�
 {"kind":"item","status":"recovered","id":"<ハイフンを除いた大文字の UUID>","vault_title":"…","vault_url":"…","vault_category":"<種類>","details":{…}}
 ```
 
-`details` は選んだ種類の雛形から始まる。ログインは `fields` にユーザー名とパスワード、セキュアノートは `notesPlain` だけ、クレジットカード・ソフトウェアライセンス・無線 LAN は `sections` に種類ごとの欄を持つ。どの種類も `notesPlain` を持つ。
+項目を追加するときは、選んだ種類の雛形が `details` の初期値として表示される。ログインは `fields` にユーザー名とパスワード、セキュアノートは `notesPlain` だけ、クレジットカード・ソフトウェアライセンス・無線 LAN は `sections` に種類ごとの欄を持つ。どの種類も `notesPlain` を持つ。保存時には、入力した値が `item` 行の `details` に記録される。
 
 Kagitaba で作った空の保管庫は、次の2行だけを持つ。救出元も救出時の集計もないので、`header` と `summary` にほかのフィールドはない。
 
@@ -83,6 +83,20 @@ Kagitaba で作った空の保管庫は、次の2行だけを持つ。救出元�
 {"kind":"summary"}
 ```
 
-ゴミ箱の項目を「保管庫から削除」すると、その `item` 行を取り除く。画面でその項目に関連付けている `attachment` 行（親候補を持つ項目が1件だけで、`attachment_parent_unresolved` がないもの）と、その添付と同じ識別子・親候補の `definition` と `icon` の行も取り除く。ほかの行は変えない。
+### Kagitaba で足した添付を保存する
 
-追加の画面では、`details` の初期値として、選んだ種類の雛形を示す（前節）。保存される行には、その画面で入力した値が入る。
+ファイルを足して「変更を適用」を押すと、`summary` の直前に 1 ファイルにつき 1 行が追加される。スキーマ 1 と 2 で同じ形式を使う。0.8.6 以前の Kagitaba でも項目を「保管庫から削除」したときに添付が一緒に取り除かれるように、`kind` には `attachment` を使う。
+
+```json
+{"kind":"attachment","parent_candidate":"ABC","id":"0123456789AB4DEF8123456789ABCDEF","vault_filename":"client.p12","vault_data_base64":"YWJj"}
+```
+
+`parent_candidate` には親の `item` の `id` が入る。空の場合と、大文字と小文字を区別せずに比べてほかの項目と重なる場合は追加できない。添付の `id` はハイフンを除いた大文字の UUID である。同名のファイルにも別々の識別子が付く。
+
+`vault_filename` にはフォルダ名を除いたファイル名が、`vault_data_base64` には選択時のバイト列を Base64 で表した文字列が入る。空のファイルでは空文字列になる。`path`、`source_base64`、`candidate_base64` は書き込まれず、`definition` と `icon` の行も作られない。
+
+`vault_filename` と `vault_data_base64` の片方しかない行や、どちらかと `candidate_base64` が混在する行があっても、保管庫を開ける。該当する添付は一覧に残るが、プレビューも書き出しもできない。1Password から移した添付のプレビューと書き出しには、元のファイルと照合していない `candidate_base64` を使う。移した添付だけを取り除く操作はない。
+
+追加できるファイルは 1 件につき 4 MiB までとする。選択時と適用時に、追加と取り除きを反映した復号後の JSON Lines 全体が 255 MiB 以下かを確かめる。Base64 の文字列と各行末の LF も含める。上限を超えた場合、すでに入力した下書きは残る。添付だけを変えた場合も親の `vault_updated_at` が更新される。適用前に足した添付をすぐ取り除いた場合は変更に数えない。
+
+ゴミ箱の項目を「保管庫から削除」すると、その `item` 行を取り除く。その項目に関連付けている `attachment` 行（親候補を持つ項目が1件だけで、`attachment_parent_unresolved` がないもの）と、その添付と同じ識別子・親候補の `definition` と `icon` の行も取り除く。ほかの行は変えない。

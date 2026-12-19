@@ -98,7 +98,7 @@ struct VaultView: View {
         }
         .sheet(item: $session.preview) { file in
             if let entry = session.current, let record = session.document?.previewRecord(file, for: entry) {
-                AttachmentPreviewView(name: file.name, record: record)
+                AttachmentPreviewView(file: file, record: record)
             }
         }
         .alert("Kagitaba", isPresented: Binding(get: { session.message != nil }, set: { if !$0 { session.message = nil } })) {
@@ -443,6 +443,11 @@ private struct EditorView: View {
                     }
                 }
             }
+            if draft.row == nil || session.current?.shelf != .trash {
+                ScrollView {
+                    AttachmentEditor(session: session, draft: draft)
+                }.frame(maxHeight: 100)
+            }
             if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.red) }
             HStack {
                 Spacer()
@@ -454,7 +459,11 @@ private struct EditorView: View {
                 }.buttonStyle(.borderedProminent)
                     .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.labelsValid)
             }
-        }.padding(24).frame(width: 540, height: 485).disableAutocorrection(true)
+        }.padding(24).frame(width: 540, height: 575).disableAutocorrection(true)
+        .disabled(session.busy)
+        .overlay {
+            if session.busy { ProgressView(session.busyMessage).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) }
+        }
     }
 }
 

@@ -12,10 +12,13 @@ struct AttachmentSection: View {
                     HStack {
                         Text(verbatim: file.name).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        if file.hasCandidate {
-                            Button("復号候補をプレビュー") { session.preview = file }
+                        if file.available {
+                            Button(file.hasCandidate ? "復号候補をプレビュー" : "プレビュー") { session.preview = file }
+                            if session.current?.shelf != .trash {
+                                Button("書き出す…") { session.exportAttachment(file) }
+                            }
                         } else {
-                            Text("復号候補なし").foregroundStyle(.secondary)
+                            Text(file.source == .invalid ? "添付の形式が不正です" : "復号候補なし").foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -25,15 +28,48 @@ struct AttachmentSection: View {
     }
 }
 
+struct AttachmentEditor: View {
+    @ObservedObject var session: VaultSession
+    @ObservedObject var draft: Draft
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("添付ファイル", systemImage: "paperclip").font(.headline)
+                Spacer()
+                Button("ファイルを追加…") { session.chooseAttachment() }
+            }
+            ForEach(draft.savedAttachments.filter { !draft.removedAttachments.contains($0.id) }) { file in
+                HStack {
+                    Text(verbatim: file.name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if file.source == .vault {
+                        Button("取り除く…") { session.confirmRemoval(file) }
+                    } else {
+                        Text(file.source == .invalid ? "添付の形式が不正です" : "1Password から移した添付").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            ForEach(draft.addedAttachments) { file in
+                HStack {
+                    Text(verbatim: file.name).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("取り除く") { draft.removeAttachment(file) }
+                }
+            }
+        }.padding(.trailing, 14)
+    }
+}
+
 struct AttachmentPreviewView: View {
     @Environment(\.dismiss) private var dismiss
-    let name: String
+    let file: VaultAttachment
     @State private var renderer: AttachmentRenderer
     @State private var pageNumber = 1
     @State private var result: CandidatePage?
 
-    init(name: String, record: Data) {
-        self.name = name
+    init(file: VaultAttachment, record: Data) {
+        self.file = file
         _renderer = State(initialValue: AttachmentRenderer(record: record))
     }
 
@@ -41,8 +77,10 @@ struct AttachmentPreviewView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: name).font(.headline).lineLimit(1).truncationMode(.middle)
-                    Text("未照合の復号候補").font(.callout).foregroundStyle(.secondary)
+                    Text(verbatim: file.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                    if file.hasCandidate {
+                        Text("未照合の復号候補").font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button("閉じる") { dismiss() }.keyboardShortcut(.cancelAction)

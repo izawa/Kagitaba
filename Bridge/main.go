@@ -431,29 +431,44 @@ func item(data, request []byte) ([]byte, error) {
 }
 
 // JSON の元バイト列で先に上限を検査し、巨大な Base64 文字列を別途確保しない。
-type candidateBytes []byte
+type attachmentBytes struct {
+	maxBytes int
+	data     []byte
+}
 
-func (p *candidateBytes) UnmarshalJSON(raw []byte) error {
-	const maxBytes = 64 << 20
-	if len(raw) < 2 || raw[0] != '"' || len(raw)-2 > base64.StdEncoding.EncodedLen(maxBytes) {
+func (p *attachmentBytes) UnmarshalJSON(raw []byte) error {
+	if p.data != nil || len(raw) < 2 || raw[0] != '"' || len(raw)-2 > base64.StdEncoding.EncodedLen(p.maxBytes) {
 		return invalid
 	}
 	var decoded []byte
-	if err := json.Unmarshal(raw, &decoded); err != nil || len(decoded) > maxBytes {
+	if err := json.Unmarshal(raw, &decoded); err != nil || len(decoded) > p.maxBytes {
 		return invalid
 	}
-	*p = decoded
+	p.data = decoded
 	return nil
 }
 
-func preview(data []byte) ([]byte, error) {
+func attachment(data []byte, maxBytes int) ([]byte, error) {
 	var record struct {
-		Candidate candidateBytes `json:"candidate_base64"`
+		Candidate attachmentBytes `json:"candidate_base64"`
+		Vault     attachmentBytes `json:"vault_data_base64"`
+		Filename  json.RawMessage `json:"vault_filename"`
 	}
-	if err := json.Unmarshal(data, &record); err != nil || record.Candidate == nil {
+	record.Candidate.maxBytes, record.Vault.maxBytes = maxBytes, maxBytes
+	if err := json.Unmarshal(data, &record); err != nil {
 		return nil, invalid
 	}
-	return record.Candidate, nil
+	if record.Vault.data != nil || record.Filename != nil {
+		var name string
+		if record.Vault.data == nil || record.Candidate.data != nil || json.Unmarshal(record.Filename, &name) != nil || name == "" {
+			return nil, invalid
+		}
+		return record.Vault.data, nil
+	}
+	if record.Candidate.data == nil {
+		return nil, invalid
+	}
+	return record.Candidate.data, nil
 }
 
 //export KTTransform
@@ -473,7 +488,9 @@ func KTTransform(op C.int, input *C.uint8_t, n C.size_t, arg *C.uint8_t, m C.siz
 	case 3:
 		result, err = item(a, b)
 	case 4:
-		result, err = preview(a)
+		result, err = attachment(a, 64<<20)
+	case 5:
+		result, err = attachment(a, limit)
 	default:
 		return 1
 	}

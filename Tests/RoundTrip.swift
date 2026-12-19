@@ -15,6 +15,7 @@ import Darwin
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("build/tests/\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try await checkAttachmentEditing(in: root)
         let pass = Data("架空の合言葉".utf8)
         let row = #"{"kind":"item","status":"recovered","id":"duplicate","source_base64":"eyJ0aXRsZSI6IkRlbW8ifQ==","future":98765432109876543210,"details":{"fields":[{"name":"login","value":"before","unknown":9007199254740993}],"notesPlain":"試験","extra":99999999999999999999}}"#
         let attachment = #"{"kind":"attachment","candidate_base64":"YWJj","parent_candidate":"duplicate"}"#

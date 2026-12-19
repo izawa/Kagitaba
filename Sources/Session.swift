@@ -6,6 +6,11 @@ import CryptoKit
 @MainActor
 final class Draft: ObservableObject, Identifiable {
     let row: Int?
+    /// 新しい項目にも、ファイルを選ぶ前に親の識別子を付けておく。
+    let uuid: String
+    let savedAttachments: [VaultAttachment]
+    @Published private(set) var addedAttachments: [PendingAttachment] = []
+    @Published private(set) var removedAttachments: Set<Int> = []
     /// 新しい項目の種類。既存の項目を編集するときは nil。
     let template: ItemTemplate?
     let rawMode: Bool
@@ -26,8 +31,11 @@ final class Draft: ObservableObject, Identifiable {
     private let originalTitle: String
     private let originalRaw: String
 
-    init(row: Int?, template: ItemTemplate? = nil, title: String, website: String, details: String, rawMode: Bool, loginOrigins: [String] = []) {
+    init(row: Int?, template: ItemTemplate? = nil, title: String, website: String, details: String, rawMode: Bool,
+         loginOrigins: [String] = [], uuid: String = VaultDocument.makeID(), attachments: [VaultAttachment] = []) {
         self.row = row
+        self.uuid = uuid
+        savedAttachments = attachments
         self.template = template
         self.rawMode = rawMode
         self.title = title
@@ -39,6 +47,32 @@ final class Draft: ObservableObject, Identifiable {
         fields = VaultField.read(details)
         self.loginOrigins = loginOrigins
         originalLoginOrigins = loginOrigins
+    }
+
+    /// ファイルの選択時と「変更を適用」で同じ項目の行を作り、実際の大きさを確かめる。
+    func editItem(in doc: inout VaultDocument, at time: Date) throws -> Int {
+        let id = try row ?? doc.add(template ?? .login, at: time, uuid: uuid)
+        try doc.change(id, changes, at: time)
+        return id
+    }
+
+    func addAttachment(_ file: PendingAttachment, in document: VaultDocument, at time: Date) throws {
+        var copy = document
+        let id = try editItem(in: &copy, at: time)
+        try copy.checkAttachments(for: id, adding: addedAttachments + [file], removing: removedAttachments)
+        addedAttachments.append(file)
+        error = ""
+    }
+
+    func removeAttachment(_ file: PendingAttachment) {
+        addedAttachments.removeAll { $0.id == file.id }
+        error = ""
+    }
+
+    func removeAttachment(_ file: VaultAttachment) {
+        guard file.source == .vault, savedAttachments.contains(file) else { return }
+        removedAttachments.insert(file.id)
+        error = ""
     }
 
     func removeLoginOrigin(_ origin: String) {
@@ -66,7 +100,7 @@ final class Draft: ObservableObject, Identifiable {
 
     /// 中身を実際に変えたか。新しい項目の下書きは常に true。変えていなければ、適用しても更新日時を書かない。
     var modified: Bool {
-        if row == nil { return true }
+        if row == nil || !addedAttachments.isEmpty || !removedAttachments.isEmpty { return true }
         let same = { (a: String, b: String) in Array(a.utf8) == Array(b.utf8) }
         if !same(title, originalTitle) || !same(website, originalWebsite) || changedLoginOrigins != nil { return true }
         // 前後の空白は適用時に取り除くので、比べるときも除く。
@@ -140,6 +174,7 @@ final class VaultSession: ObservableObject {
     private var lockedAutomatically = false
     /// Touch ID で開けなかった保管庫と、その理由。次にその保管庫をパスフレーズで開いたとき、登録を更新するかたずねる。
     private var pendingRenewals: [URL: EnrollmentUpdate] = [:]
+    private var attachmentPanel: NSSavePanel?
     private var autoLockRequested = false
     private var key = Data()
     private var version: SHA256.Digest?
@@ -197,7 +232,7 @@ final class VaultSession: ObservableObject {
     /// 処理の途中かシートやパネルを開いていれば busy、保管庫を開いていなければ locked。
     var readiness: Readiness {
         if screenLocked { return .locked }
-        if busy || verifyingBiometrics || draft != nil || preview != nil || changingPassphrase || creatingVault || NSApp?.modalWindow != nil {
+        if busy || verifyingBiometrics || draft != nil || preview != nil || changingPassphrase || creatingVault || attachmentPanel != nil || NSApp?.modalWindow != nil {
             return .busy
         }
         return document == nil ? .locked : .ready
@@ -462,21 +497,99 @@ final class VaultSession: ObservableObject {
                 draft = Draft(row: nil, template: template, title: "", website: "", details: details, rawMode: false)
             } else if let entry = current, entry.editable {
                 draft = Draft(row: entry.id, title: entry.title, website: entry.website, details: try doc.details(entry.id), rawMode: raw,
-                              loginOrigins: entry.loginOrigins)
+                              loginOrigins: entry.loginOrigins, uuid: entry.uuid, attachments: doc.linkedAttachments[entry.id] ?? [])
             }
         } catch { fail(error) }
     }
 
-    /// 下書きを保管庫に適用する。中身を実際に変えたときだけ更新日時を書く。
+    /// モーダルパネルを開いている間もロックの要求が届く。閉じたあとに以前の選択を使わない。
+    private func chooseAttachmentURL(_ panel: NSSavePanel) -> URL? {
+        let generation = lockRequests
+        attachmentPanel = panel
+        defer { attachmentPanel = nil }
+        guard panel.runModal() == .OK, generation == lockRequests else { return nil }
+        return panel.url
+    }
+
+    func chooseAttachment() {
+        guard !busy, !screenLocked, let draft, let document else { return }
+        do { try document.checkAttachmentParent(draft.uuid, row: draft.row) }
+        catch { draft.error = error.localizedDescription; return }
+        let panel = NSOpenPanel()
+        panel.prompt = "追加"
+        panel.message = "4 MiB 以下のファイルを 1 つ選んでください。"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.resolvesAliases = false
+        guard let url = chooseAttachmentURL(panel), self.draft === draft else { return }
+        readAttachment(url)
+    }
+
+    func readAttachment(_ url: URL) {
+        guard !busy, !screenLocked, let draft, let document else { return }
+        let generation = lockRequests
+        busyMessage = "添付ファイルを読み込んでいます"
+        busy = true
+        Task {
+            defer { finishBusy() }
+            do {
+                let file = try await AttachmentFile.read(url, parent: draft.uuid)
+                guard lockRequests == generation, self.draft === draft else { return }
+                try draft.addAttachment(file, in: document, at: now())
+            } catch {
+                guard lockRequests == generation, self.draft === draft else { return }
+                draft.error = (error as? VaultError ?? .unreadable).localizedDescription
+            }
+        }
+    }
+
+    func confirmRemoval(_ file: VaultAttachment) {
+        guard !busy, !screenLocked, let draft, current?.shelf != .trash, file.source == .vault else { return }
+        let generation = lockRequests
+        let alert = NSAlert()
+        alert.messageText = "「\(file.name)」を取り除きますか？"
+        alert.informativeText = "「変更を適用」で項目から取り除かれます。保存後も、直近 \(VaultFile.backupGenerations) 世代までのバックアップに残ることがあります。"
+        alert.addButton(withTitle: "キャンセル")
+        alert.addButton(withTitle: "取り除く")
+        guard alert.runModal() == .alertSecondButtonReturn, generation == lockRequests, self.draft === draft else { return }
+        draft.removeAttachment(file)
+    }
+
+    func exportAttachment(_ file: VaultAttachment) {
+        guard readiness == .ready, let entry = current, entry.shelf != .trash,
+              let record = document?.previewRecord(file, for: entry) else { return }
+        let generation = vaultGeneration
+        let alert = NSAlert()
+        alert.messageText = "添付ファイルを書き出しますか？"
+        alert.informativeText = file.exportWarning
+        alert.addButton(withTitle: "キャンセル")
+        alert.addButton(withTitle: "書き出す…")
+        guard alert.runModal() == .alertSecondButtonReturn, generation == vaultGeneration else { return }
+        let panel = NSSavePanel()
+        panel.prompt = "書き出す"
+        panel.message = "既存のファイルは上書きできません。新しい名前を指定してください。"
+        panel.nameFieldStringValue = file.suggestedName
+        guard let url = chooseAttachmentURL(panel), generation == vaultGeneration else { return }
+        busyMessage = "添付ファイルを書き出しています"
+        busy = true
+        Task {
+            defer { finishBusy() }
+            do { try await AttachmentFile.export(record, to: url) }
+            catch VaultError.write { message = "添付ファイルを書き出せませんでした。保存先の権限、空き容量、ファイル名を確認してください。" }
+            catch { fail(error) }
+        }
+    }
+
+    /// 項目と添付を文書のコピーで変える。すべて成功したときだけ反映する。
     func apply(_ draft: Draft) throws {
-        guard !busy, !screenLocked, !changingPassphrase, var doc = document else { throw VaultError.format }
-        let changes = draft.changes
-        let time = now()
-        let id = try draft.row ?? doc.add(draft.template ?? .login, at: time)
-        try doc.change(id, changes, at: draft.modified ? time : nil)
+        guard self.draft === draft, !busy, !screenLocked, !changingPassphrase, var doc = document else { throw VaultError.format }
+        guard draft.modified else { self.draft = nil; return }
+        let row = try draft.editItem(in: &doc, at: now())
+        let id = try doc.changeAttachments(for: row, adding: draft.addedAttachments, removing: draft.removedAttachments)
         document = doc
         dirty = true
         if draft.row == nil { shelf = .items; attachmentsOnly = false; search = "" }
+        if doc.linkedAttachments[id] == nil { attachmentsOnly = false }
         selection = id
         self.draft = nil
     }
@@ -552,6 +665,7 @@ final class VaultSession: ObservableObject {
     /// 無操作、スリープ、画面ロックで呼ぶ。未保存の編集があれば画面だけを隠し、なければロックする。
     func requestAutoLock() {
         lockRequests += 1
+        attachmentPanel?.cancel(nil)
         cancelBiometrics()
         clipboard.clear()
         // 別名で保存や新しい保管庫の保存先のパネル、破棄の確認を開いていれば取り消す。
@@ -824,6 +938,7 @@ final class VaultSession: ObservableObject {
     func lock() {
         guard !busy || unlocking else { return }
         lockRequests += 1
+        attachmentPanel?.cancel(nil)
         cancelBiometrics()
         clipboard.clear()
         screenLocked = false
