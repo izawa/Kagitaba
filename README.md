@@ -27,13 +27,13 @@ Kagitaba でしたいことがあるときは、使っている AI アシスタ�
 たとえば次のように頼みます。
 
 ```text
-Kagitaba 0.8.7 を使っています。
-https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.7/ASSISTANTS.md を読んで、その指示に従って答えてください。
+Kagitaba 0.8.8 を使っています。
+https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.8/ASSISTANTS.md を読んで、その指示に従って答えてください。
 
 したいこと：
 ```
 
-このプロジェクトは、[ASSISTANTS.md 仕様 1.1](https://github.com/izawa/assistants.md/blob/v1.1/SPEC.ja.md)に準拠しています。作者がバージョン 0.8.7 の本体の GUI（日本語の表示）を対象に確かめました。入口は `https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.7/ASSISTANTS.md`、確かめた記録は [docs/assistants-self-check.md](docs/assistants-self-check.md) です。公開したあとの確認は、`main` の同じファイルに足します。推奨の要件のうち R1・R2・R5・R6・R8・R9・R10 を満たしています。R1 の配布物での確認は、公開したあとに済ませ、記録に足してあります。
+このプロジェクトは、[ASSISTANTS.md 仕様 1.1](https://github.com/izawa/assistants.md/blob/v1.1/SPEC.ja.md)に準拠しています。作者がバージョン 0.8.8 の本体の GUI（日本語の表示）を対象に確かめました。入口は `https://raw.githubusercontent.com/izawa/Kagitaba/v0.8.8/ASSISTANTS.md`、確かめた記録は [docs/assistants-self-check.md](docs/assistants-self-check.md) です。公開したあとの確認は、`main` の同じファイルに足します。推奨の要件のうち R1・R2・R5・R6・R8・R9・R10 を満たしています。R1 の配布物での確認は、公開したあとに記録に足します。
 
 0.8.1 以前の Kagitaba には、そのバージョンの入口がありません。その場合は、`https://raw.githubusercontent.com/izawa/Kagitaba/main/ASSISTANTS.md` と使っているバージョンを渡してください。
 
@@ -91,7 +91,7 @@ Google Chrome のツールバーの Kagitaba のボタンを押し、Kagitaba �
 
 ## 添付ファイルを管理する
 
-項目を選んで「編集」を押すか、左下の「＋」で新しい項目を作ります。シートの末尾にある「添付ファイル」で「ファイルを追加…」を押し、1 回に 1 ファイルずつ選びます。選んだ時点の名前と内容が下書きに入ります。元のファイルを後で変更しても、添付には反映されません。
+項目を選んで「編集」を押すか、左下の「＋」で新しい項目を作ります。シートの欄の下（「欄を追加」の下）にある「添付ファイル」で「ファイルを追加…」を押し、1 回に 1 ファイルずつ選びます。選んだ時点の名前と内容が下書きに入ります。元のファイルを後で変更しても、添付には反映されません。
 
 1 ファイルの上限は 4 MiB です。添付を足すときは、下書きの分を含めて、復号した保管庫が 255 MiB 以下に収まる必要があります。項目の識別子が空か、ほかの項目と重なっているときも、ファイルを足せません。
 
