@@ -17,7 +17,7 @@
 <div class="page">
   <section class="content" id="ja">
     <h1>プライバシーポリシー</h1>
-    <p class="meta">対象：Kagitaba（Mac のアプリ）と、Kagitaba の Chrome 拡張機能。改定日：2026年12月16日</p>
+    <p class="meta">対象：Kagitaba（Mac のアプリ）と、Kagitaba の Chrome 拡張機能。改定日：2026年12月19日</p>
 
     <p>Kagitaba のアプリと拡張機能は、保管庫の中身やあなたについての情報を、開発者や第三者のサーバーに送りません。アクセス解析、広告、遠隔から読み込むプログラムもありません。扱う情報は、すべてあなたの Mac の中で処理します。インターネットに接続するのは、アプリの「アップデートを確認…」を選んだときだけです。このページでは、何を読み、何をどこに置き、何を誰に渡すかを説明します。</p>
 
@@ -26,7 +26,8 @@
     <p>アプリが Mac に置くものは次のとおりです。</p>
     <ul>
       <li><strong>保管庫</strong>：パスワード、メモ、添付などは、あなたが選んだ場所の一つのファイルに、パスフレーズで暗号化して置きます。保管庫を運んだり同期したりするのは、あなたが選んだ方法です。</li>
-      <li><strong>バックアップと保存用のファイル</strong>：上書きで保存するたびに、前の版を暗号化したまま、保管庫と同じフォルダの「<保管庫の名前>.backups」に直近10世代まで残します（古い世代を消しきれなかったときは、それより多く残ることがあります）。古いパスフレーズで開ける版や、削除した項目を含む版も残ります。パスフレーズの変更のときに古いバックアップの削除を選ぶと、前の版を残さず、古い世代も消します。保存の途中では、保管庫と同じフォルダとバックアップのフォルダに暗号化した一時ファイルを作ります（強制終了などで残ったものは、次の保存のときに消します）。同じフォルダで Kagitaba の保存が重ならないよう、どちらのフォルダにもロックファイル「.kagitaba.lock」を置きます。復号した内容をファイルに書き出すことはありません。</li>
+      <li><strong>バックアップと保存用のファイル</strong>：上書きで保存するたびに、前の版を暗号化したまま、保管庫と同じフォルダの「<保管庫の名前>.backups」に直近10世代まで残します（古い世代を消しきれなかったときは、それより多く残ることがあります）。古いパスフレーズで開ける版や、削除した項目を含む版も残ります。パスフレーズの変更のときに古いバックアップの削除を選ぶと、前の版を残さず、古い世代も消します。保存の途中では、保管庫と同じフォルダとバックアップのフォルダに暗号化した一時ファイルを作ります（強制終了などで残ったものは、次の保存のときに消します）。同じフォルダで Kagitaba の保存が重ならないよう、どちらのフォルダにもロックファイル「.kagitaba.lock」を置きます。保存の処理で、復号した内容をファイルに書き出すことはありません。</li>
+      <li><strong>添付ファイル</strong>：項目の編集で「ファイルを追加…」を選ぶと、アプリはあなたが選んだファイルの名前と内容を読み、保管庫に入れます。元のファイルは変えません。添付の「書き出す…」を選ぶと、あなたが選んだ場所に、復号した添付のファイルを作ります。このファイルは保管庫の暗号化で守られず、Kagitaba はあとで消しません。プレビューでは、復号した内容をファイルに書き出しません。</li>
       <li><strong>Touch ID の登録</strong>：Touch ID で開く設定をした保管庫について、その Mac のキーチェーンに、Secure Enclave の鍵で包んだパスフレーズ、その鍵の参照、包むのに使った一時の公開鍵、保管庫の場所、登録に使ったパスフレーズを入力して確かめた日時を置きます。登録はその Mac の中だけで使います。</li>
       <li><strong>設定</strong>：Chrome 拡張機能と連携するかどうか、「起動したらこの保管庫を選ぶ」を選んだ保管庫の場所、「Chrome から呼ばれたら Touch ID で開く」を選んだ保管庫の場所を、アプリの設定として保存します。「起動したらこの保管庫を選ぶ」を選んでいると、アプリを起動したときにその保管庫を選びます（選ぶだけで、開くのは、あなたがパスフレーズを入力するか Touch ID のボタンを押して確かめてからです）。「Chrome から呼ばれたら Touch ID で開く」を選んでいると、アプリが起動していないときに拡張機能のボタンを押すと、アプリの中継役が同じ Mac の Kagitaba を起動し、その保管庫を Touch ID で開いてから承認の画面を出します。</li>
       <li><strong>参照履歴</strong>：並べ替えの「参照日」のため、一覧で項目を選んだとき、値をコピーしたとき、Chrome 拡張機能に値を渡したときの日時を、アプリの設定に記録します。保管庫の場所と項目の識別子は SHA-256 のハッシュにして持ち、項目のタイトルや値は残しません。この記録は暗号化しません。「Kagitaba」→「この Mac の参照履歴を消去…」で消せます。</li>
@@ -79,7 +80,7 @@
 
   <section class="content" id="en" lang="en">
     <h1>Privacy policy</h1>
-    <p class="meta">Applies to: Kagitaba (the Mac app) and the Kagitaba Chrome extension. Last updated: December 16, 2026</p>
+    <p class="meta">Applies to: Kagitaba (the Mac app) and the Kagitaba Chrome extension. Last updated: December 19, 2026</p>
 
     <p>The Kagitaba app and extension do not send the contents of your vault or information about you to the developer or to any third-party server. There is no analytics, no advertising and no remotely loaded code. Everything they handle is processed on your Mac. The only time anything connects to the internet is when you choose “アップデートを確認…” (Check for Updates) in the app. This page explains what they read, what they keep and where, and what they hand to whom.</p>
 
@@ -88,7 +89,8 @@
     <p>It keeps the following on your Mac.</p>
     <ul>
       <li><strong>Your vault</strong>: passwords, notes, attachments and so on are kept in a single file in a location you choose, encrypted with your passphrase. Moving or syncing the vault is up to you and the method you choose.</li>
-      <li><strong>Backups and save files</strong>: each time you save over a vault, the previous version is kept, still encrypted, in "&lt;vault name&gt;.backups" next to the vault, up to the ten most recent (more can remain if old ones could not be removed). These can include versions that open with an old passphrase or contain items you have deleted. If you choose to remove old backups when changing the passphrase, the previous version is not kept and the old ones are removed. While saving, the app writes encrypted temporary files in the vault's folder and the backup folder (any left behind by a forced quit are removed on the next save), and keeps a lock file, ".kagitaba.lock", in both folders so that Kagitaba saves in the same folder do not overlap. Decrypted contents are never written to a file.</li>
+      <li><strong>Backups and save files</strong>: each time you save over a vault, the previous version is kept, still encrypted, in "&lt;vault name&gt;.backups" next to the vault, up to the ten most recent (more can remain if old ones could not be removed). These can include versions that open with an old passphrase or contain items you have deleted. If you choose to remove old backups when changing the passphrase, the previous version is not kept and the old ones are removed. While saving, the app writes encrypted temporary files in the vault's folder and the backup folder (any left behind by a forced quit are removed on the next save), and keeps a lock file, ".kagitaba.lock", in both folders so that Kagitaba saves in the same folder do not overlap. Saving never writes decrypted contents to a file.</li>
+      <li><strong>Attachments</strong>: when you choose “ファイルを追加…” (Add File) while editing an item, the app reads the name and contents of the file you pick and stores them in the vault. The original file is not changed. When you choose “書き出す…” (Export) on an attachment, the app creates the decrypted attachment as a file in the location you pick. That file is not protected by the vault's encryption, and Kagitaba does not delete it later. Previewing an attachment does not write decrypted contents to a file.</li>
       <li><strong>Touch ID enrollment</strong>: for each vault you set to open with Touch ID, the app stores in that Mac's keychain your passphrase wrapped with a Secure Enclave key, a reference to that key, the temporary public key used to wrap it, the vault's location, and when you confirmed the passphrase used for the enrollment. The enrollment is used only on that Mac.</li>
       <li><strong>Settings</strong>: whether the Chrome extension link is on, the location of the vault you chose for "select this vault at launch", and the location of the vault you chose for "open with Touch ID when called from Chrome" are saved as app settings. With "select this vault at launch" chosen, the app selects that vault when it starts (it only selects the vault; it opens the vault after you enter your passphrase or click the Touch ID button and confirm). With "open with Touch ID when called from Chrome" chosen, clicking the extension's button while the app is not running makes the app's helper launch Kagitaba on the same Mac, open that vault with Touch ID, and then show the approval panel.</li>
       <li><strong>Reference history</strong>: for sorting by "参照日" (last referenced), Kagitaba records in its settings when you select an item in the list, copy a value, or hand a value to the Chrome extension. The vault's location and the item's identifier are kept only as SHA-256 hashes; item titles and values are not recorded. This record is not encrypted. You can erase it with "Kagitaba" → "この Mac の参照履歴を消去…" (clear this Mac's reference history).</li>
