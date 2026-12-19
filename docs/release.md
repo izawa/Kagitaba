@@ -1,12 +1,14 @@
 # 配布物の作り方
 
-配布用の dmg と、Chrome ウェブストアに上げる拡張機能の zip は `tools/release.sh` で作る。アプリのビルド、Developer ID での署名、dmg の作成と署名、Apple の公証、公証の結果の添付（staple）、確かめまでを行う。GitHub Releases への公開はしない。
+配布用の dmg と、Chrome ウェブストアに上げる拡張機能の zip と .crx は `tools/release.sh` で作る。アプリのビルド、Developer ID での署名、dmg の作成と署名、Apple の公証、公証の結果の添付（staple）、確かめまでを行う。GitHub Releases への公開はしない。
 
 ## 前もって要るもの
 
 - 画面のある Mac。dmg のウインドウの見た目を Finder に設定させるので、初回は「Finder を操作しようとしています」の許可を求められる。
 - ログインキーチェーンに置いた Developer ID Application の証明書と秘密鍵。既定は `Developer ID Application: Yukimitsu Izawa (FJYY683YHH)` で、ほかのものは環境変数 `SIGN_IDENTITY` で渡す。
 - `xcrun notarytool store-credentials` で保存した公証の認証情報。既定のプロファイル名は `developer-id-notary` で、ほかのものは環境変数 `NOTARY_PROFILE` で渡す。
+- .crx の署名用の秘密鍵（RSA 2048）。既定は `~/.config/kagitaba/crx-signing-key.pem` で、ほかのものは環境変数 `CRX_SIGNING_KEY` で渡す。この鍵はリポジトリにも Google アカウントにも置かない。なくすと、ストアのサポートに鍵の置き換えを頼むことになり、最大1週間かかる。
+- Google Chrome。.crx の署名に使う。既定は `/Applications/Google Chrome.app` で、ほかのものは実行ファイルのパスを環境変数 `CHROME` で渡す。
 - コミットした状態の作業ツリー。手元の変更（未追跡のファイルを含む）があると中止する。配布物とコミットを対応させるためである。
 - 浅いクローンでない、完全な履歴。ビルド番号にコミット数を使うので、浅いクローンでは中止する。
 
@@ -24,6 +26,8 @@
 3. `build/Kagitaba-<版>-<CPU>.dmg` ができる。最後に表示される SHA-256 を控えておく。確かめ終えるまでは一時的な名前で作るので、途中で失敗しても前に作った dmg は残る。
 4. `build/Kagitaba-extension-<版>.zip` もできる。アプリに同梱した拡張機能から manifest の `key` だけを除いたもので、`key` から求めた ID が本体の許す ID と同じことと、拡張機能の版がアプリの版と同じことを確かめてから作る。Chrome ウェブストアの開発者ダッシュボードで、既存の Kagitaba のアイテムの「パッケージ」から、この zip を新しいパッケージとして上げ、審査に出す。新しいアイテムとして上げると ID が変わるので、そうしない。拡張機能はストアで自動で更新されるので、メッセージの形を変える版では、本体を先に配るなどの順番を決める（[設計書](browser-extension.md)の「メッセージ」）。
 
+   同じ中身に署名した `build/Kagitaba-extension-<バージョン>.crx` もできる。`tools/make-crx.sh` が Chrome の `--pack-extension` で署名し、できた .crx について、公開鍵と ID が署名用の鍵のものであること、署名を検証できること、中身が zip に入れたファイルと同じことを確かめる。ストアのダッシュボードの「パッケージ」で「検証済み CRX アップロード」を有効にしたあとは、ストアは署名した .crx だけを受け付けるので、zip の代わりにこの .crx を上げる。有効にするときに貼る公開鍵は、`openssl pkey -in ~/.config/kagitaba/crx-signing-key.pem -pubout` で出す。
+
 5. ビルドしたコミット（「Kagitaba について」に出るもの）に注釈付きのタグを付け、push する。
 
    ```sh
@@ -31,7 +35,7 @@
    git push origin v<バージョン>
    ```
 
-6. GitHub Releases に dmg を載せる。説明には、変わったことと、手順3で控えた SHA-256 を書く。拡張機能の zip は Chrome ウェブストアで配るので、Releases には載せない。
+6. GitHub Releases に dmg を載せる。説明には、変わったことと、手順3で控えた SHA-256 を書く。拡張機能の zip と .crx は Chrome ウェブストアに上げるもので、Releases には載せない。
 
    ```sh
    gh release create v<バージョン> build/Kagitaba-<バージョン>-arm64.dmg --title "Kagitaba <バージョン>" --notes-file <説明のファイル>
