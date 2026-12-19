@@ -57,7 +57,7 @@ struct AttachmentEditor: View {
                     Button("取り除く") { draft.removeAttachment(file) }
                 }
             }
-        }.padding(.trailing, 14)
+        }
     }
 }
 

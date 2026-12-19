@@ -372,6 +372,9 @@ private struct EditorView: View {
     /// 生成のポップオーバーを開いている欄のパス。
     @State private var generatingFor: [String]?
 
+    /// ゴミ箱の項目では、添付を足すことも取り除くこともできない。
+    private var attachmentsEditable: Bool { draft.row == nil || session.current?.shelf != .trash }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(draft.template.map { "\($0.name)を追加" } ?? "項目を編集").font(.title2.bold())
@@ -441,10 +444,15 @@ private struct EditorView: View {
                             Button("伏せ字の欄") { draft.addField(concealed: true) }
                             Button("複数行のテキストの欄") { draft.addField(concealed: false, multiline: true) }
                         }.fixedSize()
+                        // 添付は欄と同じスクロールの領域の末尾に置く。別の領域にすると、添付が無いときも高さを取り、欄が見える範囲が狭くなる。
+                        if attachmentsEditable {
+                            Divider()
+                            AttachmentEditor(session: session, draft: draft)
+                        }
                     }
                 }
             }
-            if draft.row == nil || session.current?.shelf != .trash {
+            if draft.rawMode, attachmentsEditable {
                 ScrollView {
                     AttachmentEditor(session: session, draft: draft)
                 }.frame(maxHeight: 100)
