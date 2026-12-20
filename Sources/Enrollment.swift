@@ -3,13 +3,27 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// Touch ID で取り出した、保管庫のパスフレーズと、それを最後に入力して確かめた日時。
+/// 個人用の保管庫はパスで、共有用の復号鍵は公開鍵の指紋で登録を見分ける。
+enum EnrollmentTarget: Equatable, Sendable {
+    case personal(URL)
+    case sharedKey(SharedKey)
+
+    /// キーチェーンのアカウント名は、パスフレーズを包むときの追加認証データにも使う。
+    var account: String {
+        switch self {
+        case .personal(let url): return url.standardizedFileURL.path
+        case .sharedKey(let key): return "shared-key:" + key.fingerprint
+        }
+    }
+}
+
+/// Touch ID で取り出したパスフレーズと、それを最後に入力して確かめた日時。
 struct EnrolledPassphrase: Sendable {
     let passphrase: Data
     let enteredAt: Date
 }
 
-/// Touch ID で保管庫を開くための、この Mac での登録。保管庫のパスごとに1つ。
+/// Touch ID で保管庫を開くための、この Mac での登録。
 /// パスフレーズを Secure Enclave の鍵で包み、ログインキーチェーンに置く。試験では閉包を差し替える。
 struct Enrollments: Sendable {
     enum State: Equatable, Sendable {
@@ -30,14 +44,14 @@ struct Enrollments: Sendable {
     }
 
     /// 登録したパスフレーズを最後に入力した日時。登録がなければ nil。読めなければ投げる。
-    /// 項目の中身は読まない（キーチェーンの確認を出さない）ので、画面の表示に使える。
-    let enteredAt: @MainActor @Sendable (URL) throws -> Date?
+    /// 項目の中身は読まないので、登録状態を表示してもキーチェーンの確認は出ない。
+    let enteredAt: @MainActor @Sendable (EnrollmentTarget) throws -> Date?
     /// パスフレーズを包んで登録する。すでにあれば置き換える。enteredAt はパスフレーズを入力して確かめた日時。
-    let enroll: @MainActor @Sendable (URL, Data, Date) throws -> Void
+    let enroll: @MainActor @Sendable (EnrollmentTarget, Data, Date) throws -> Void
     /// 登録を消す。もともと登録がなければ何もしない。消せなければ投げる。
-    let remove: @MainActor @Sendable (URL) throws -> Void
+    let remove: @MainActor @Sendable (EnrollmentTarget) throws -> Void
     /// 指紋で照合してパスフレーズを取り出す。reason はシステムのダイアログに出す文。
-    let begin: @MainActor @Sendable (URL, String) -> BiometricAttempt<EnrolledPassphrase>
+    let begin: @MainActor @Sendable (EnrollmentTarget, String) -> BiometricAttempt<EnrolledPassphrase>
 }
 
 extension Enrollments {
@@ -49,15 +63,15 @@ extension Enrollments {
         begin: { _, _ in BiometricAttempt(result: Task { .failed(EnrollmentStore.unusable) }, cancel: {}) })
 
     static let keychain = Enrollments(
-        enteredAt: { url in try EnrollmentStore.enteredAt(EnrollmentStore.account(url)) },
-        enroll: { url, passphrase, enteredAt in
-            let account = EnrollmentStore.account(url)
+        enteredAt: { target in try EnrollmentStore.enteredAt(target.account) },
+        enroll: { target, passphrase, enteredAt in
+            let account = target.account
             try EnrollmentStore.save(try EnrollmentStore.seal(passphrase, account: account, enteredAt: enteredAt), account: account)
         },
-        remove: { url in try EnrollmentStore.delete(EnrollmentStore.account(url)) },
-        begin: { url, reason in
-            let account = EnrollmentStore.account(url)
-            // 失敗しても登録は消さない。次にパスフレーズで開いたときに、更新するかを利用者にたずねる。
+        remove: { target in try EnrollmentStore.delete(target.account) },
+        begin: { target, reason in
+            let account = target.account
+            // 失敗しても登録は消さない。個人用では、次にパスフレーズで開いたときに、更新するかを利用者にたずねる。
             // キーチェーンの確認を利用者が取り消したときは、取り消しとして扱う。
             return TouchID.attempt(other: { error in
                 if case EnrollmentError.keychain(errSecUserCanceled) = error { return .cancelled }
@@ -92,10 +106,7 @@ enum EnrollmentStore {
     static let staleVerification = "前回パスフレーズを入力してから2週間経ったので、登録できません。ロックしてパスフレーズで開き直してから、もう一度選んでください。"
     private static let info = Data("Kagitaba Touch ID enrollment v1".utf8)
 
-    /// 登録の識別子。保管庫のパス。本体の読み込みと同じく、シンボリックリンクはたどらない。
-    static func account(_ url: URL) -> String { url.standardizedFileURL.path }
-
-    /// AES-GCM の追加認証データ。登録の識別子、形式の版、パスフレーズを入力した日時を、長さ付きでつなぐ。
+    /// AES-GCM の追加認証データ。登録の識別子、形式のバージョン、パスフレーズを入力した日時を、長さ付きでつなぐ。
     private static func associatedData(account: String, version: Int, enteredAt: Date) -> Data {
         var data = Data()
         for field in [Data(account.utf8), Data(String(version).utf8), Data(String(enteredAt.timeIntervalSince1970.bitPattern).utf8)] {

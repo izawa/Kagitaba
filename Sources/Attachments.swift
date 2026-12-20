@@ -26,13 +26,14 @@ struct VaultAttachment: Identifiable, Equatable {
 
 /// 選んだ時点で行を作り、下書きにはパスを残さない。容量の検査にも同じ行を使う。
 struct PendingAttachment: Identifiable {
-    let id = VaultDocument.makeID()
+    let id: String
     let name: String
     let line: Data
     let parent: String
 
-    init(name: String, data: Data, parent: String) throws {
+    init(name: String, data: Data, parent: String, id: String = VaultDocument.makeID()) throws {
         guard data.count <= AttachmentFile.limit else { throw VaultError.attachmentLimit }
+        self.id = id
         self.name = name
         self.parent = parent
         let encoder = JSONEncoder()

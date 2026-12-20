@@ -153,10 +153,12 @@ final class VaultSession: ObservableObject {
     @Published private(set) var selectedShared = false
     /// 保管庫を書き換えてよいか。共有用の保管庫は、第2段階では全員が閲覧のみで開く（docs/sharing.md の「実装の順番と公開」）。
     var canModify: Bool { shared == nil || editing != nil }
-    /// 個人用の保管庫を開いているか、何も開いていないか。別名で保存、パスフレーズの変更、Touch ID の登録、
-    /// Chrome からの書き換えは、共有用の保管庫では編集者でも使えない（Chrome との連携は第5段階で作る）。
+    /// 個人用の保管庫を開いているか、何も開いていないか。別名で保存、パスフレーズの変更、保管庫のパスでの Touch ID の登録は、
+    /// 共有用の保管庫では編集者でも使えない。
     var isPersonal: Bool { shared == nil }
-    var canModifyFromBrowser: Bool { isPersonal && canModify }
+    /// Chrome 拡張機能の承認のパネルから項目を作ったりログイン先を加えたりしてよいか。閲覧者は入力だけができる。
+    /// 書き換えると未保存の編集になり、保存は利用者が行う（共有用では保存のたびに全員へ暗号化して署名するため）。
+    var canModifyFromBrowser: Bool { canModify }
     /// 編集者として開いた共有用の保管庫の、保存に使う情報。閲覧のみのときと個人用のときは nil。
     private var editing: SharedEditing?
     /// 開いている共有用の保管庫の、検証を終えた最新の世代。保存のたびに新しい世代に替える。
@@ -267,7 +269,9 @@ final class VaultSession: ObservableObject {
     /// 処理の途中かシートやパネルを開いていれば busy、保管庫を開いていなければ locked。
     var readiness: Readiness {
         if screenLocked { return .locked }
-        if busy || verifyingBiometrics || draft != nil || preview != nil || changingPassphrase || creatingVault || creatingShared || modalSheet != nil || NSApp?.modalWindow != nil {
+        // 名簿の変更、取り込み、信頼の確認、メンバーの確認のシートを出しているあいだも、Chrome に秘密を渡さない。
+        if busy || verifyingBiometrics || draft != nil || preview != nil || changingPassphrase || creatingVault || creatingShared
+            || sharedOperation != nil || showingMembers || pendingTrust != nil || modalSheet != nil || NSApp?.modalWindow != nil {
             return .busy
         }
         return document == nil ? .locked : .ready
@@ -351,6 +355,7 @@ final class VaultSession: ObservableObject {
                     return (created, SHA256.hash(data: cipher), synced)
                 }.value
                 url = target
+                selectedShared = false
                 document = created
                 version = digest
                 key = secret
@@ -360,7 +365,7 @@ final class VaultSession: ObservableObject {
                 dirty = !synced
                 // 同じ場所に以前あった保管庫の登録が残っていれば消す。消せなくても、新しい保管庫を登録し直すことはしない。
                 var removed = true
-                do { try enrollments.remove(target) } catch { removed = false }
+                do { try enrollments.remove(.personal(target)) } catch { removed = false }
                 passphraseVerifiedAt = now()
                 refreshEnrollmentState()
                 if !synced { fail(VaultError.durability) }
@@ -432,11 +437,12 @@ final class VaultSession: ObservableObject {
 
     /// 共有用の保管庫を、この Mac の鍵で順に試して復号し、検証する。鍵のファイルは、入力したパスフレーズで開けるものだけを使う。
     /// 同じパスフレーズで開ける鍵が複数あれば、編集者として開ける鍵を選ぶ。開けた鍵の公開鍵が名簿にないときは開かない。
+    /// only を渡したとき（Touch ID の登録で開くとき）は、その鍵だけを試す。
     nonisolated private static func openShared(_ ciphertext: Data, passphrase: Data, keys: SharedKeyStore,
-                                               signing: SharedSigningStore) throws -> (SharedVault, SharedEditing?) {
+                                               signing: SharedSigningStore, only: SharedKey? = nil) throws -> (SharedVault, SharedEditing?) {
         var viewer: SharedVault?
         var stranger = false
-        for key in try keys.keys() {
+        for key in try keys.keys() where only == nil || key == only {
             guard let identity = try? keys.identity(of: key, passphrase: passphrase),
                   let plain = try? VaultCodec.transform(8, ciphertext, identity) else { continue }
             let vault = try SharedVault(plain)
@@ -453,22 +459,22 @@ final class VaultSession: ObservableObject {
     /// （照らし合わせのあいだに、別の Kagitaba が新しい世代を記録していれば、古い世代で上書きしない）。
     /// 記録と食い違う（巻き戻し、競合、別の履歴）ときは、記録を合わせられるかを調べて、利用者に選んでもらう。
     private func trust(_ vault: SharedVault, editing: SharedEditing?, at url: URL, version digest: SHA256.Digest,
-                       confirmed: PendingTrust? = nil, passphrase: Data) throws {
+                       confirmed: PendingTrust? = nil, passphrase: Data, resume: Data? = nil) throws {
         // 記録の読み込みから更新までを、保存と同じロックの中で行う。利用者の確認を待つあいだはロックを放す。
         try SharedVaultStorage(root: sharedKeys.root, vaultID: vault.vaultID).locked {
-            try trustLocked(vault, editing: editing, at: url, version: digest, confirmed: confirmed, passphrase: passphrase)
+            try trustLocked(vault, editing: editing, at: url, version: digest, confirmed: confirmed, passphrase: passphrase, resume: resume)
         }
     }
 
     private func trustLocked(_ vault: SharedVault, editing: SharedEditing?, at url: URL, version digest: SHA256.Digest,
-                             confirmed: PendingTrust?, passphrase: Data) throws {
+                             confirmed: PendingTrust?, passphrase: Data, resume: Data?) throws {
         let record = try sharedTrust.load(vault.vaultID)
         let localKey = editing?.localKey
         if let confirmed, confirmed.replacing != nil || confirmed.reason != nil {
             // 合わせるか照らし合わせ直すかを選んでもらったあいだに、記録が変わっていれば、何もしない。
             guard record == confirmed.replacing else { throw SharedVaultError.recordChanged }
             try sharedTrust.save(vault.vaultID, vault.trustRecord(localKey: localKey))
-            return adopt(vault, editing: editing, at: url, version: digest, passphrase: passphrase)
+            return adopt(vault, editing: editing, at: url, version: digest, passphrase: passphrase, resume: resume)
         }
         let decision: SharedTrust
         do { decision = try vault.evaluate(record, localKey: localKey) } catch let error as SharedVaultError {
@@ -477,18 +483,19 @@ final class VaultSession: ObservableObject {
             // 記録を合わせられるのは、捨てる世代がすべて自分の署名のときだけ。そうでなければ、担当者と照らし合わせ直す。
             let aligned = localKey.map { vault.canAlign(record, localKey: $0) } ?? false
             pendingTrust = PendingTrust(vault: vault, editing: editing, url: url, version: digest, generation: lockRequests,
-                                        passphrase: passphrase, replacing: record, reason: error.errorDescription ?? "", aligned: aligned)
+                                        passphrase: passphrase, replacing: record, reason: error.errorDescription ?? "", aligned: aligned, resume: resume)
             return
         }
         switch decision {
         case .accept(let update):
             if let update { try sharedTrust.save(vault.vaultID, update) }
-            adopt(vault, editing: editing, at: url, version: digest, passphrase: passphrase)
+            adopt(vault, editing: editing, at: url, version: digest, passphrase: passphrase, resume: resume)
         case .firstOpen where confirmed != nil:
             try sharedTrust.save(vault.vaultID, vault.trustRecord(localKey: localKey))
-            adopt(vault, editing: editing, at: url, version: digest, passphrase: passphrase)
+            adopt(vault, editing: editing, at: url, version: digest, passphrase: passphrase, resume: resume)
         case .firstOpen:
-            pendingTrust = PendingTrust(vault: vault, editing: editing, url: url, version: digest, generation: lockRequests, passphrase: passphrase)
+            pendingTrust = PendingTrust(vault: vault, editing: editing, url: url, version: digest, generation: lockRequests, passphrase: passphrase,
+                                        resume: resume)
         }
     }
 
@@ -518,6 +525,8 @@ final class VaultSession: ObservableObject {
                 + "この Mac の記録: 第\(replacing.generation)世代（署名: \(name(replacing.signer))）"
         }
         var aligned = false
+        /// 「Touch ID で戻る」に使う鍵。編集者として開いたときだけ残す。
+        var resume: Data? = nil
         var confirmation: String { vault.confirmation }
     }
 
@@ -526,7 +535,8 @@ final class VaultSession: ObservableObject {
         guard let pending = pendingTrust, document == nil, url == pending.url, lockRequests == pending.generation else { return }
         pendingTrust = nil
         do {
-            try trust(pending.vault, editing: pending.editing, at: pending.url, version: pending.version, confirmed: pending, passphrase: pending.passphrase)
+            try trust(pending.vault, editing: pending.editing, at: pending.url, version: pending.version, confirmed: pending, passphrase: pending.passphrase,
+                      resume: pending.resume)
         } catch { fail(error) }
     }
 
@@ -539,8 +549,10 @@ final class VaultSession: ObservableObject {
 
     /// 検証と、この Mac の記録との照らし合わせを終えた共有用の保管庫を開いた状態にする。
     /// 編集者のときは、鍵のパスフレーズを key に残す（保存のたびに復号用の鍵を開いて読み戻しに使い、画面ロックからの再開にも使う）。
-    /// 閲覧のみのときは、何も残さない。
-    func adopt(_ vault: SharedVault, editing: SharedEditing? = nil, at url: URL, version digest: SHA256.Digest, passphrase: Data = Data()) {
+    /// 閲覧のみのときは、何も残さない（未保存の編集がないので、画面ロックでは保管庫を閉じる）。
+    /// resume は「Touch ID で戻る」に使う鍵。編集者のときだけ残す。
+    func adopt(_ vault: SharedVault, editing: SharedEditing? = nil, at url: URL, version digest: SHA256.Digest, passphrase: Data = Data(),
+               resume: Data? = nil) {
         guard document == nil, self.url == url else { return }
         self.editing = editing
         sharedVault = vault
@@ -548,6 +560,7 @@ final class VaultSession: ObservableObject {
         document = vault.document
         version = digest
         key = editing == nil ? Data() : passphrase
+        resumeKey = editing == nil ? nil : resume
         if editing != nil && vault.latest.editors.count == 1 { message = SharedVaultError.soleEditor.errorDescription }
         selection = nil
     }
@@ -561,7 +574,8 @@ final class VaultSession: ObservableObject {
     /// Touch ID で取り出したときは、enteredAt にそのパスフレーズを最後に入力した日時を渡す。resume は「Touch ID で戻る」に使う鍵。
     /// 戻り値は復号の完了を処理する Task。Touch ID で開くときに、復号まで待つために使う。
     @discardableResult
-    private func open(with secret: Data, typed: Bool, enteredAt: Date? = nil, resume: Data?) -> Task<Void, Never>? {
+    /// sharedKey は、共有用の鍵の Touch ID の登録で開くときの、その鍵。
+    private func open(with secret: Data, typed: Bool, enteredAt: Date? = nil, resume: Data?, sharedKey: SharedKey? = nil) -> Task<Void, Never>? {
         guard !busy, document == nil, let url else { return nil }
         let generation = lockRequests
         busy = true
@@ -578,10 +592,12 @@ final class VaultSession: ObservableObject {
                     let ciphertext = try VaultFile.read(url)
                     if SharedVault.isShared(ciphertext) {
                         // 個人用の保管庫の Touch ID の登録（同じパスに前にあったファイルのもの）で、共有用の鍵を試さない。
-                        guard typed else { throw SharedVaultError.typedOnly }
-                        let (vault, editing) = try Self.openShared(ciphertext, passphrase: secret, keys: keys, signing: signing)
+                        guard typed || sharedKey != nil else { throw SharedVaultError.typedOnly }
+                        let (vault, editing) = try Self.openShared(ciphertext, passphrase: secret, keys: keys, signing: signing, only: sharedKey)
                         return (.shared(vault, editing), SHA256.hash(data: ciphertext))
                     }
+                    // 共有用の鍵の登録で、個人用の保管庫を復号しない（選んだあとにファイルが差し替えられたときなど）。
+                    guard sharedKey == nil else { throw SharedVaultError.typedOnly }
                     let plain = try VaultCodec.transform(1, ciphertext, secret)
                     return (.personal(try VaultDocument(plain)), SHA256.hash(data: ciphertext))
                 }.value
@@ -591,7 +607,7 @@ final class VaultSession: ObservableObject {
                     if case .shared(let vault, var editing) = opened {
                         // バックアップや作業控えのフォルダにあるファイルは、共有フォルダの保管庫ではないので、閲覧のみで開く。
                         if SharedVaultStorage(root: sharedKeys.root, vaultID: vault.vaultID).contains(url) { editing = nil }
-                        try trust(vault, editing: editing, at: url, version: digest, passphrase: secret)
+                        try trust(vault, editing: editing, at: url, version: digest, passphrase: secret, resume: resume)
                     }
                     return
                 }
@@ -610,7 +626,9 @@ final class VaultSession: ObservableObject {
             } catch {
                 guard lockRequests == generation, self.url == url else { return }
                 // 登録したパスフレーズで開けなくても登録は消さない。パスフレーズで開いたときに、更新するかたずねる。
-                if !typed, case VaultError.unlock = error {
+                if sharedKey != nil, case SharedVaultError.noKey = error {
+                    message = Self.sharedEnrollmentUnusable
+                } else if !typed, case VaultError.unlock = error {
                     pendingRenewals[url] = .unusable
                     message = "登録したパスフレーズでは開けませんでした。保管庫のパスフレーズを入力してください。開いたあとで、登録を更新するかたずねます。"
                 } else {
@@ -655,7 +673,7 @@ final class VaultSession: ObservableObject {
                 var staleEnrollment = false
                 if expected == nil {
                     // 別名保存では新しい場所の保管庫になる。その場所に以前の登録が残っていれば消す。
-                    do { try enrollments.remove(destination) } catch { staleEnrollment = true }
+                    do { try enrollments.remove(.personal(destination)) } catch { staleEnrollment = true }
                 }
                 url = destination
                 version = digest
@@ -726,8 +744,9 @@ final class VaultSession: ObservableObject {
                 shared = SharedVaultInfo(next, editable: nextEditing != nil)
                 var text = done?(next) ?? ""
                 if nextEditing == nil {
-                    // 編集者でなくなった。保存と再開に使う鍵のパスフレーズを残さない。
+                    // 編集者でなくなった。保存と再開に使う鍵のパスフレーズと、「Touch ID で戻る」の鍵を残さない。
                     key = Data()
+                    resumeKey = nil
                     let listed = next.latest.editors.contains(SharedEditor(id: editing.member.id, key: editing.localKey))
                     text += (text.isEmpty ? "保存しました。" : "") + (listed
                         ? "この Mac の署名用の鍵を読み込めないので、この Mac では閲覧だけができます。"
@@ -743,7 +762,7 @@ final class VaultSession: ObservableObject {
     }
 
     /// 「メンバーを変更…」と「バックアップから項目を取り込む…」のシート。どちらも確定すると、すぐ新しい世代として保存する。
-    enum SharedOperation: Equatable { case members, backups }
+    enum SharedOperation: Equatable { case members, backups, personal }
     @Published private(set) var sharedOperation: SharedOperation?
     /// 取り込み元として検証を終えたバックアップ。検索や Chrome への入力には使わない。
     @Published private(set) var backupSource: SharedVault?
@@ -760,12 +779,16 @@ final class VaultSession: ObservableObject {
         guard canChangeShared else { return }
         operationRequest = lockRequests
         sharedOperation = operation
+        // 承認のパネルや、承認を終えて受け取りを待つ要求を取り消す。
+        vaultGeneration &+= 1
     }
 
     func endSharedOperation() {
         sharedOperation = nil
         importProblem = nil
         backupSource = nil
+        personalImportURL = nil
+        personalSource = nil
         operationRequest = nil
     }
 
@@ -839,9 +862,84 @@ final class VaultSession: ObservableObject {
     @Published private(set) var importProblem: String?
 
     /// 選んだ項目と添付を、新しい ID で今の項目の後ろに足し、今の名簿で新しい世代として保存する。
-    /// 取り込む行の組み立ては大きくなりうるので、メインスレッドの外で行う（そのあいだも自動ロックを受け付ける）。
     func importFromBackup(_ selections: [ImportSelection]) {
-        guard operationValid(.backups), let source = backupSource, let doc = document, let vault = sharedVault, !selections.isEmpty else { return }
+        guard operationValid(.backups), let source = backupSource else { return }
+        commitImport(.backups, from: source.document, selections: selections, mode: .backup,
+                     unchanged: { [weak self] in self?.backupSource?.latest.digest == source.latest.digest }) { result, next in
+            "バックアップの第\(source.latest.generation)世代から\(result.addedRows.count)件の項目を取り込み、第\(next.latest.generation)世代を保存しました。"
+        }
+    }
+
+    /// 個人用の保管庫からの取り込みの元。共有用の保管庫とは別にメモリで開き、検索や Chrome への入力には使わない。
+    struct PersonalImportSource {
+        let url: URL
+        let document: VaultDocument
+        /// 読み込みごとに振る識別子。選び直したあとに、前の読み込みの選択で取り込まない。
+        let id = UUID()
+    }
+    /// 選んだ個人用の保管庫。パスフレーズを入力して開くまでは、中身を持たない。
+    @Published private(set) var personalImportURL: URL?
+    @Published private(set) var personalSource: PersonalImportSource?
+
+    /// 取り込み元の個人用の保管庫を選ぶ。
+    func choosePersonalImport() {
+        guard operationValid(.personal) else { return }
+        let panel = NSOpenPanel()
+        panel.prompt = "選ぶ"
+        panel.message = "取り込み元の個人用の保管庫を選んでください。個人用の保管庫は変わりません。"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.resolvesAliases = false
+        chooseURL(panel) { [weak self] chosen in self?.selectPersonalImport(chosen) }
+    }
+
+    func selectPersonalImport(_ chosen: URL) {
+        guard operationValid(.personal) else { return }
+        personalSource = nil
+        importProblem = nil
+        personalImportURL = chosen
+    }
+
+    /// 選んだ個人用の保管庫を、入力したパスフレーズで開く。Touch ID の登録は使わず、作りも消しもしない。
+    /// 開いている保管庫のパスフレーズ、記録、参照履歴は変えない。
+    func loadPersonalImport(_ password: String) {
+        guard operationValid(.personal), let target = personalImportURL, !password.isEmpty else { return }
+        guard target.standardizedFileURL != url?.standardizedFileURL else { importProblem = SharedVaultError.sameVault.errorDescription; return }
+        let secret = Data(password.utf8), generation = lockRequests
+        importProblem = nil
+        busy = true
+        busyMessage = "個人用の保管庫を復号しています"
+        Task {
+            defer { finishBusy() }
+            do {
+                let document = try await Task.detached(priority: .userInitiated) { () throws -> VaultDocument in
+                    let cipher = try VaultFile.read(target)
+                    guard !SharedVault.isShared(cipher) else { throw SharedVaultError.personalOnly }
+                    return try VaultDocument(try VaultCodec.transform(1, cipher, secret))
+                }.value
+                guard lockRequests == generation, sharedOperation == .personal, personalImportURL == target else { return }
+                personalSource = PersonalImportSource(url: target, document: document)
+            } catch {
+                guard lockRequests == generation, sharedOperation == .personal else { return }
+                importProblem = error.localizedDescription
+            }
+        }
+    }
+
+    /// 個人用の保管庫で選んだ項目と添付を、共有を許したキーだけで組み立て直して足し、今の名簿で新しい世代として保存する。
+    func importFromPersonal(_ selections: [ImportSelection]) {
+        guard operationValid(.personal), let source = personalSource else { return }
+        commitImport(.personal, from: source.document, selections: selections, mode: .personal(at: Int(now().timeIntervalSince1970)),
+                     unchanged: { [weak self] in self?.personalSource?.id == source.id }) { result, next in
+            "「\(source.url.deletingPathExtension().lastPathComponent)」から\(result.addedRows.count)件の項目と\(result.attachmentCount)件の添付を取り込み、第\(next.latest.generation)世代を保存しました。"
+        }
+    }
+
+    /// 取り込みの共通の処理。取り込む行の組み立ては大きくなりうるので、メインスレッドの外で行う（そのあいだも自動ロックを受け付ける）。
+    /// 組み立てのあいだに、ロック、操作の取りやめ、取り込み元の選び直し、保管庫の世代の変化があれば保存しない。
+    private func commitImport(_ operation: SharedOperation, from source: VaultDocument, selections: [ImportSelection], mode: ImportMode,
+                              unchanged: @escaping () -> Bool, done: @escaping (ImportResult, SharedVault) -> String) {
+        guard operationValid(operation), let doc = document, let vault = sharedVault, !selections.isEmpty else { return }
         let generation = lockRequests
         importProblem = nil
         busy = true
@@ -850,7 +948,7 @@ final class VaultSession: ObservableObject {
             let result: ImportResult
             do {
                 result = try await Task.detached(priority: .userInitiated) { () throws -> ImportResult in
-                    let result = try doc.importing(from: source.document, selections: selections)
+                    let result = try doc.importing(from: source, selections: selections, mode: mode)
                     // 保存する前に、管理用の行と履歴を含めた大きさの見込みを確かめ、選び直せるようにする。
                     let estimate = try result.document.sharedContent().count + vault.headerLine.count + vault.signedLines.count + 64 * 1024
                     guard estimate <= 255 * 1024 * 1024 else { throw VaultError.attachmentCapacity }
@@ -858,16 +956,14 @@ final class VaultSession: ObservableObject {
                 }.value
             } catch {
                 finishBusy()
-                if lockRequests == generation { importProblem = error.localizedDescription }
+                // 取りやめた操作や、選び直す前の取り込み元の失敗は出さない。
+                if lockRequests == generation, sharedOperation == operation, unchanged() { importProblem = error.localizedDescription }
                 return
             }
             finishBusy()
-            guard lockRequests == generation, sharedOperation == .backups, backupSource?.latest.digest == source.latest.digest,
-                  sharedVault?.latest.digest == vault.latest.digest else { return }
+            guard lockRequests == generation, sharedOperation == operation, unchanged(), sharedVault?.latest.digest == vault.latest.digest else { return }
             endSharedOperation()
-            persistShared(result.document) { next in
-                "バックアップの第\(source.latest.generation)世代から\(result.addedRows.count)件の項目を取り込み、第\(next.latest.generation)世代を保存しました。"
-            }
+            persistShared(result.document) { next in done(result, next) }
         }
     }
 
@@ -928,7 +1024,7 @@ final class VaultSession: ObservableObject {
                 }.value
                 guard lockRequests == generation, url == target else { return }
                 guard synced else { return fail(VaultError.sharedDurability) }
-                adopt(vault, editing: editing, at: target, version: digest, passphrase: secret)
+                adopt(vault, editing: editing, at: target, version: digest, passphrase: secret, resume: makeResumeKey())
             } catch {
                 guard lockRequests == generation, url == target else { return }
                 fail(error)
@@ -1272,19 +1368,35 @@ final class VaultSession: ObservableObject {
 
     /// ロックした保管庫に「Touch ID で開く」を出すかどうか。
     var canUnlockWithBiometrics: Bool {
-        document == nil && url != nil && !selectedShared && !busy && !verifyingBiometrics && enrollmentState == .ready && biometrics.available()
+        document == nil && url != nil && !busy && !verifyingBiometrics && biometrics.available()
+            && (selectedShared ? !sharedUnlockKeys.isEmpty : enrollmentState == .ready)
     }
+
+    /// 選んでいる共有用の保管庫を Touch ID で開くときに使える、登録が期限内の復号用の鍵。個人用の保管庫を選んでいれば空。
+    @Published private(set) var sharedUnlockKeys: [SharedKey] = []
+    static let sharedEnrollmentUnusable = "Touch ID の登録を使えませんでした。鍵のパスフレーズを入力してください。登録は「自分の鍵を管理…」で更新できます。"
+    static let sharedEnrollmentExpired = "鍵の Touch ID の登録に使ったパスフレーズの入力から2週間経ちました。鍵のパスフレーズを入力してください。登録は「自分の鍵を管理…」で更新できます。"
 
     /// ロックした保管庫を、Touch ID で取り出したパスフレーズで開く。照合のあいだにロック要求や保管庫の切り替えがあれば、その試行を取り消す。
     /// 戻り値は照合の完了を処理する Task。試験が完了を待つために使う。
     @discardableResult
     /// reason はシステムのダイアログに出す文（既定は「「名前」を開く」）。戻り値の Task は、復号を終えるまで待つ。
-    func unlockWithBiometrics(reason: String? = nil) -> Task<Void, Never>? {
-        guard document == nil, !busy, !verifyingBiometrics, enrollmentState == .ready, let target = url else { return nil }
+    /// 共有用の保管庫では、key（省けば登録した鍵の最初の1つ）の登録だけを使い、同じパスフレーズのほかの鍵は試さない。
+    func unlockWithBiometrics(reason: String? = nil, key: SharedKey? = nil) -> Task<Void, Never>? {
+        guard document == nil, !busy, !verifyingBiometrics, let target = url else { return nil }
+        let sharedKey: SharedKey?
+        if selectedShared {
+            // 鍵を省けるのは、登録した鍵が1つだけのとき。
+            guard let chosen = key ?? (sharedUnlockKeys.count == 1 ? sharedUnlockKeys.first : nil), sharedUnlockKeys.contains(chosen) else { return nil }
+            sharedKey = chosen
+        } else {
+            guard key == nil, enrollmentState == .ready else { return nil }
+            sharedKey = nil
+        }
         let generation = lockRequests
         // 「Touch ID で戻る」の鍵は、指紋を求める前に作る。照合のあいだに足された指紋は、戻るときに通らない。
         let resume = makeResumeKey()
-        let attempt = enrollments.begin(target, reason ?? "「\(target.lastPathComponent)」を開く")
+        let attempt = enrollments.begin(sharedKey.map { .sharedKey($0) } ?? .personal(target), reason ?? "「\(target.lastPathComponent)」を開く")
         unlockAttempt = attempt
         verifyingBiometrics = true
         return Task {
@@ -1297,15 +1409,21 @@ final class VaultSession: ObservableObject {
             case .verified(let found):
                 // 指紋を待つあいだに期限を越えていれば開かない。
                 guard Enrollments.isFresh(found.enteredAt, now: now()) else {
-                    pendingRenewals[target] = .expired
-                    message = EnrollmentStore.expired
+                    if sharedKey == nil { pendingRenewals[target] = .expired }
+                    message = sharedKey == nil ? EnrollmentStore.expired : Self.sharedEnrollmentExpired
                     refreshEnrollmentState()
                     return
                 }
-                await open(with: found.passphrase, typed: false, enteredAt: found.enteredAt, resume: resume)?.value
+                await open(with: found.passphrase, typed: false, enteredAt: found.enteredAt, resume: resume, sharedKey: sharedKey)?.value
             case .cancelled: break
             case .failed(let reason):
                 // 属性の日時（表示用）が期限内でも、記録の日時で期限切れと分かることがある。
+                if sharedKey != nil {
+                    message = reason == EnrollmentStore.expired ? Self.sharedEnrollmentExpired
+                        : reason == EnrollmentStore.unusable ? Self.sharedEnrollmentUnusable : reason
+                    refreshEnrollmentState()
+                    return
+                }
                 if reason == EnrollmentStore.unusable { pendingRenewals[target] = .unusable }
                 if reason == EnrollmentStore.expired { pendingRenewals[target] = .expired }
                 message = reason
@@ -1321,8 +1439,10 @@ final class VaultSession: ObservableObject {
     func openForBrowser(_ target: URL) -> Task<Bool, Never>? {
         let afterAutoLock = lockedAutomatically && url?.standardizedFileURL == target.standardizedFileURL
         guard url == nil || afterAutoLock, document == nil, !busy, !verifyingBiometrics, biometrics.available(),
-              (try? enrollments.enteredAt(target)).flatMap({ $0 }).map({ Enrollments.isFresh($0, now: now()) }) == true else { return nil }
+              (try? enrollments.enteredAt(.personal(target))).flatMap({ $0 }).map({ Enrollments.isFresh($0, now: now()) }) == true else { return nil }
         if !afterAutoLock { selectFile(target) }
+        // 共有用の保管庫は、Chrome の要求では開かない（同じパスに個人用の保管庫の登録が残っていても）。
+        guard !selectedShared else { return nil }
         guard url?.standardizedFileURL == target.standardizedFileURL, let attempt = unlockWithBiometrics(reason: "Chrome のページに入力するため「\(target.lastPathComponent)」を開く") else { return nil }
         return Task {
             await attempt.value
@@ -1362,9 +1482,9 @@ final class VaultSession: ObservableObject {
                 message = EnrollmentStore.staleVerification
                 return
             }
-            do { try enrollments.enroll(url, key, enteredAt) } catch { message = "Touch ID の登録を作れませんでした。" }
+            do { try enrollments.enroll(.personal(url), key, enteredAt) } catch { message = "Touch ID の登録を作れませんでした。" }
         } else {
-            do { try enrollments.remove(url) } catch { message = "Touch ID の登録を消せませんでした。" }
+            do { try enrollments.remove(.personal(url)) } catch { message = "Touch ID の登録を消せませんでした。" }
         }
         refreshEnrollmentState()
     }
@@ -1379,7 +1499,7 @@ final class VaultSession: ObservableObject {
         defer { refreshEnrollmentState() }
         guard let url else { return }
         let enteredAt: Date?
-        do { enteredAt = try enrollments.enteredAt(url) } catch {
+        do { enteredAt = try enrollments.enteredAt(.personal(url)) } catch {
             // 読めないときは更新も削除もせず、登録がないのか読めないのかを利用者が見分けられるよう知らせる。
             appendMessage("Touch ID の登録を確かめられませんでした。「ファイル」→「この Mac で Touch ID で開く」で登録を確かめてください。")
             return
@@ -1405,7 +1525,7 @@ final class VaultSession: ObservableObject {
         }
         pendingRenewals[url] = nil
         if accepted {
-            do { try enrollments.enroll(url, key, time) } catch {
+            do { try enrollments.enroll(.personal(url), key, time) } catch {
                 appendMessage("Touch ID の登録を更新できませんでした。")
                 if changed { removeStaleEnrollment(url) }
             }
@@ -1416,7 +1536,7 @@ final class VaultSession: ObservableObject {
 
     /// パスフレーズを変えたあと、古いパスフレーズを包んだ登録を消す。
     private func removeStaleEnrollment(_ url: URL) {
-        do { try enrollments.remove(url) } catch { appendMessage("古いパスフレーズの Touch ID の登録を消せませんでした。「ファイル」→「この Mac で Touch ID で開く」で登録を確かめてください。") }
+        do { try enrollments.remove(.personal(url)) } catch { appendMessage("古いパスフレーズの Touch ID の登録を消せませんでした。「ファイル」→「この Mac で Touch ID で開く」で登録を確かめてください。") }
     }
 
     private func appendMessage(_ text: String) {
@@ -1429,8 +1549,15 @@ final class VaultSession: ObservableObject {
         return Enrollments.isFresh(enteredAt, now: now()) ? .ready : .expired
     }
 
+    /// 「自分の鍵を管理…」で鍵の登録を変えたとき。
+    func refreshUnlockOptions() { refreshEnrollmentState() }
+
+    /// 共有用の保管庫を選んでいるときは、保管庫のパスの登録を見ず、この Mac の鍵ごとの登録を見る。
     private func refreshEnrollmentState() {
-        enrollmentEnteredAt = url.flatMap { (try? enrollments.enteredAt($0)) ?? nil }
+        enrollmentEnteredAt = selectedShared ? nil : url.flatMap { (try? enrollments.enteredAt(.personal($0))) ?? nil }
+        sharedUnlockKeys = !selectedShared ? [] : ((try? sharedKeys.keys()) ?? []).filter { key in
+            (try? enrollments.enteredAt(.sharedKey(key))).flatMap { $0 }.map { Enrollments.isFresh($0, now: now()) } == true
+        }
     }
 
     private func finishBusy() {

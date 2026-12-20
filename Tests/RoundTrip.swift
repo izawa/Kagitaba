@@ -39,6 +39,7 @@ import Darwin
         try await checkBrowserLink(at: root.appendingPathComponent("ソケット試験.age"), password: String(decoding: pass, as: UTF8.self))
         try await checkTemplateSession(at: root.appendingPathComponent("種類の試験.age"), original: original, password: String(decoding: pass, as: UTF8.self))
         try checkEnrollmentCrypto()
+        try await checkSharedKeyEnrollment(in: root)
         try await checkBiometricUnlock(in: root, original: original, password: String(decoding: pass, as: UTF8.self))
         try await checkBiometricResume(at: root.appendingPathComponent("指紋試験.age"), original: original, password: String(decoding: pass, as: UTF8.self))
         try await checkCreateVault(in: root)
@@ -53,6 +54,7 @@ import Darwin
         try checkSharedAlign()
         try await checkSharedSave(in: root)
         try await checkSharedChange(in: root)
+        try await checkSharedFifth(in: root)
         try checkReadOnlyVault(at: root.appendingPathComponent("閲覧のみ.age"))
         try await checkBackups(in: root)
         try await checkOrder(in: root)
@@ -276,6 +278,7 @@ extension RoundTrip {
         require(doc.entries.filter(\.deleted).count == 1, "AgileDump の出力のゴミ箱")
         guard let first = doc.entries.first, let attachment = doc.linkedAttachments[first.id]?.first, attachment.hasCandidate,
               doc.previewRecord(attachment, for: first) != nil else { fatalError("AgileDump の出力の添付の関連付け") }
+        try checkPersonalImport(from: doc, original: first, candidate: attachment)
         try doc.change(first.id, .init(title: "試験後の項目"))
         try VaultFile.write(VaultCodec.transform(2, doc.serialized(), password), to: output, expected: nil)
         let reopened = try VaultDocument(VaultCodec.transform(1, VaultFile.read(output), password))

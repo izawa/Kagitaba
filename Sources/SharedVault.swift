@@ -4,7 +4,7 @@ import Security
 
 /// 共有用の保管庫（スキーマ 3）の失敗。docs/sharing.md の「信頼」の表の動作に対応する。
 enum SharedVaultError: LocalizedError, Equatable {
-    case invalidBackup
+    case invalidBackup, personalOnly, sameVault
     case format, signature, notMember, noKey, record, typedOnly, recordChanged, staleRecord, readBack, noSigner, soleEditor, backup
     case rosterChanged, noEditors, memberID, signerChanged, duplicateRecipient, duplicateSigningKey
     case rollback(file: Int, recorded: Int)
@@ -18,10 +18,12 @@ enum SharedVaultError: LocalizedError, Equatable {
         case .signerChanged: return "自分を編集者から外したり、自分の復号用の公開鍵を変更したりすることはできません。"
         case .duplicateRecipient: return "同じ復号用の公開鍵を複数のメンバーに登録できません。"
         case .duplicateSigningKey: return "同じ署名用の公開鍵を複数の編集者に登録できません。"
+        case .personalOnly: return "共有用の保管庫からは取り込めません。個人用の保管庫を選んでください。"
+        case .sameVault: return "開いている共有保管庫そのものは取り込めません。個人用の保管庫を選んでください。"
         case .invalidBackup: return "このバックアップは、開いている共有保管庫の履歴に含まれる過去の世代ではありません。"
         case .format: return "共有保管庫の形式が正しくありません。ファイルが壊れているか、Kagitaba 以外で書き換えられています。"
         case .signature: return "共有保管庫の署名を確かめられません。編集者以外が書き換えたおそれがあるので、開きません。"
-        case .typedOnly: return "共有保管庫は Touch ID では開けません。自分の鍵のパスフレーズを入力してください。"
+        case .typedOnly: return "この Touch ID の登録では、この保管庫を開けません。パスフレーズを入力してください。"
         case .noSigner: return "この鍵には、この Mac の署名用の鍵がありません。「自分の鍵を管理…」で署名用の鍵を作ってください。"
         case .backup: return "この Mac のバックアップのフォルダを使えないため、保存できません。フォルダのアクセス権を確かめてください。未保存の編集は「ファイル」→「共有保管庫」→「作業控えを書き出す…」で残せます。"
         case .soleEditor: return "編集者はあなた1人です。この Mac の署名用の鍵を失うと、共有保管庫を作り直すことになります。"

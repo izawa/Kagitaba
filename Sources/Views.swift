@@ -62,7 +62,14 @@ struct VaultView: View {
                             .disabled(session.verifyingBiometrics)
                         Button("ロックを解除", action: unlock).buttonStyle(.borderedProminent)
                             .disabled(password.isEmpty || session.busy || session.verifyingBiometrics)
-                        if session.canUnlockWithBiometrics || session.verifyingBiometrics {
+                        if session.sharedUnlockKeys.count > 1 && session.canUnlockWithBiometrics {
+                            // 同じ Mac に登録した鍵が複数あれば、使う鍵を選んでもらう（照合は1回で済ませる）。
+                            Menu {
+                                ForEach(session.sharedUnlockKeys) { key in
+                                    Button("指紋が \(key.fingerprint.prefix(8)) で始まる鍵") { session.unlockWithBiometrics(key: key) }
+                                }
+                            } label: { Label("Touch ID で開く", systemImage: "touchid") }.fixedSize()
+                        } else if session.canUnlockWithBiometrics || session.verifyingBiometrics {
                             Button { session.unlockWithBiometrics() } label: { Label("Touch ID で開く", systemImage: "touchid") }
                                 .disabled(session.verifyingBiometrics)
                         }
@@ -105,6 +112,10 @@ struct VaultView: View {
         .sheet(isPresented: Binding(get: { session.sharedOperation == .backups && !session.screenLocked },
                                     set: { if !$0 { session.endSharedOperation() } })) {
             SharedBackupImportView(session: session)
+        }
+        .sheet(isPresented: Binding(get: { session.sharedOperation == .personal && !session.screenLocked },
+                                    set: { if !$0 { session.endSharedOperation() } })) {
+            SharedPersonalImportView(session: session)
         }
         .sheet(isPresented: Binding(get: { session.creatingShared && !session.screenLocked }, set: { if !$0 { session.cancelCreateShared() } })) {
             CreateSharedView(session: session)

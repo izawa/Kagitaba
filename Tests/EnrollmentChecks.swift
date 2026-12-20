@@ -6,10 +6,10 @@ import Security
 @MainActor
 final class FakeEnrollments {
     final class Attempt {
-        let url: URL
+        let target: EnrollmentTarget
         var cancelled = false
         var continuation: CheckedContinuation<BiometricOutcome<EnrolledPassphrase>, Never>?
-        init(_ url: URL) { self.url = url }
+        init(_ target: EnrollmentTarget) { self.target = target }
     }
 
     var records: [String: EnrolledPassphrase] = [:]
@@ -17,23 +17,27 @@ final class FakeEnrollments {
     private(set) var writes = 0
     /// true のあいだ、登録の削除に失敗する。
     var failRemoval = false
+    var failReading = false
     private(set) var attempts: [Attempt] = []
 
     struct RemovalFailed: Error {}
 
     var gate: Enrollments {
         Enrollments(
-            enteredAt: { url in self.records[url.path]?.enteredAt },
-            enroll: { url, passphrase, enteredAt in
+            enteredAt: { target in
+                if self.failReading { throw EnrollmentError.corrupt }
+                return self.records[target.account]?.enteredAt
+            },
+            enroll: { target, passphrase, enteredAt in
                 self.writes += 1
-                self.records[url.path] = EnrolledPassphrase(passphrase: passphrase, enteredAt: enteredAt)
+                self.records[target.account] = EnrolledPassphrase(passphrase: passphrase, enteredAt: enteredAt)
             },
-            remove: { url in
+            remove: { target in
                 if self.failRemoval { throw RemovalFailed() }
-                self.records[url.path] = nil
+                self.records[target.account] = nil
             },
-            begin: { url, _ in
-                let attempt = Attempt(url)
+            begin: { target, _ in
+                let attempt = Attempt(target)
                 self.attempts.append(attempt)
                 let result = Task { @MainActor in await withCheckedContinuation { attempt.continuation = $0 } }
                 return BiometricAttempt(result: result, cancel: { attempt.cancelled = true })
@@ -46,7 +50,7 @@ final class FakeEnrollments {
         let attempt = attempts[index]
         for _ in 0..<200 where attempt.continuation == nil { try await Task.sleep(for: .milliseconds(5)) }
         switch outcome {
-        case .verified: attempt.continuation!.resume(returning: .verified(records[attempt.url.path]!))
+        case .verified: attempt.continuation!.resume(returning: .verified(records[attempt.target.account]!))
         case .cancelled: attempt.continuation!.resume(returning: .cancelled)
         case .failed(let reason): attempt.continuation!.resume(returning: .failed(reason))
         }
@@ -58,6 +62,8 @@ final class FakeEnrollments {
 extension RoundTrip {
     /// 包む処理を、SE ではない P-256 鍵で往復させる。期限の日時や登録先を書き換えると取り出せない。
     static func checkEnrollmentCrypto() throws {
+        let file = URL(fileURLWithPath: "/架空/一時/../保管庫.age")
+        require(EnrollmentTarget.personal(file).account.utf8.elementsEqual("/架空/保管庫.age".utf8), "個人用の登録先は従来と同じパスを使う")
         let key = P256.KeyAgreement.PrivateKey()
         let enteredAt = Date(timeIntervalSince1970: 1_800_000_000.25)
         let passphrase = Data("架空の合言葉".utf8)
@@ -84,6 +90,75 @@ extension RoundTrip {
         require(Enrollments.isFresh(now, now: now) && Enrollments.isFresh(now.addingTimeInterval(-interval + 1), now: now), "期限内")
         require(!Enrollments.isFresh(now.addingTimeInterval(-interval), now: now), "ちょうど期限の時刻は期限切れ")
         require(!Enrollments.isFresh(now.addingTimeInterval(60), now: now), "未来の日時（時計が戻った）は期限切れ")
+    }
+
+    /// 鍵のファイルは試験用のフォルダに置き、Touch ID の登録はメモリにだけ書く。
+    @MainActor
+    static func checkSharedKeyEnrollment(in root: URL) async throws {
+        let store = SharedKeyStore(root: root.appendingPathComponent("共有の鍵の登録", isDirectory: true))
+        let password = "鍵を守る架空の合言葉"
+        let secret = Data(password.utf8)
+        let key = try store.create(passphrase: secret).0
+        let other = try store.create(passphrase: secret).0
+        let file = store.fileURL(for: key)
+        let account = "shared-key:" + key.fingerprint
+        require(EnrollmentTarget.sharedKey(key).account == account && key.fingerprint.count == 64, "共有用の登録先には指紋の全桁を使う")
+
+        let fake = FakeEnrollments()
+        let biometrics = FakeBiometrics()
+        let personal = Data("個人用の合言葉".utf8)
+        try fake.gate.enroll(.personal(file), personal, Date())
+        let model = SharedKeysModel(store: store, signing: .memory(), enrollments: fake.gate, biometrics: biometrics.gate)
+        func submit(_ password: String) {
+            model.passphrasePrompt = PassphrasePrompt(action: .enroll(key))
+            model.submit(password)
+            require(model.passphrasePrompt == nil, "入力が済んだらシートを閉じる")
+        }
+        func settle() async throws {
+            while model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        }
+
+        require(model.enrollmentStatus[key] == .unregistered, "個人用の登録は共有用に使わない")
+        let writes = fake.writes
+        submit("誤った合言葉")
+        try await settle()
+        require(fake.writes == writes && model.message != nil, "誤ったパスフレーズでは登録しない")
+
+        // 同じパスフレーズで開けても、ファイル名と中身の公開鍵が違えば登録しない。
+        let original = try VaultFile.read(file)
+        try VaultFile.read(store.fileURL(for: other)).write(to: file)
+        submit(password)
+        try await settle()
+        require(fake.writes == writes, "別の鍵では登録しない")
+        try original.write(to: file)
+        submit(password)
+        model.cancelInput()
+        try await settle()
+        require(fake.writes == writes, "鍵の確認中にロックしたら登録しない")
+
+        let before = Date()
+        submit(password)
+        let submitted = Date()
+        try await settle()
+        guard let record = fake.records[account] else { fatalError("共有用の登録がない") }
+        require(record.passphrase == secret && (before...submitted).contains(record.enteredAt), "入力した時刻で鍵のパスフレーズを登録する")
+        let expiresAt = record.enteredAt.addingTimeInterval(Enrollments.passphraseInterval)
+        require(model.enrollmentStatus[key] == .registered(expiresAt: expiresAt) && model.enrollmentStatus[other] == .unregistered,
+                "選んだ鍵だけに期限を表示する")
+
+        fake.records[account] = EnrolledPassphrase(passphrase: secret, enteredAt: Date().addingTimeInterval(-Enrollments.passphraseInterval))
+        model.refresh()
+        require(model.enrollmentStatus[key] == .expired, "2週間経った登録は期限切れになる")
+        fake.failReading = true
+        model.refresh()
+        require(model.enrollmentStatus[key] == .unreadable, "読めない登録は未登録と区別する")
+        biometrics.available = false
+        submit(password)
+        try await settle()
+        require(!model.touchIDAvailable && fake.writes == writes + 1, "Touch ID を使えないときは登録できない")
+        model.removeEnrollment(key)
+        require(fake.records[account] == nil && fake.records[file.path]?.passphrase == personal,
+                "Touch ID を使えなくても、読めない共有用の登録だけを解除できる")
     }
 
     /// ロックした保管庫を Touch ID で開く。登録、期限、外で変わったパスフレーズ、照合中と復号中のロック、別の場所への作成、

@@ -510,24 +510,87 @@ func item(data, request []byte) ([]byte, error) {
 	return json.Marshal(row)
 }
 
-// 取り込む行の直下だけを書き換え、指定のない値は RawMessage のまま残す。
-func patchRow(data, patch []byte) ([]byte, error) {
+// 取り込み元の行と要求の直下に重複キーがないことを確かめる。
+func importObjects(data, request []byte) (map[string]json.RawMessage, map[string]json.RawMessage, error) {
 	// object は閉じ括弧までしか読まないので、後ろに別の値がないことも確かめる。
-	if bytes.ContainsAny(data, "\r\n") || !json.Valid(data) || !json.Valid(patch) {
-		return nil, invalid
+	if bytes.ContainsAny(data, "\r\n") || !json.Valid(data) || !json.Valid(request) {
+		return nil, nil, invalid
 	}
 	row, err := object(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	values, err := object(request)
+	return row, values, err
+}
+
+// 取り込む行の直下だけを書き換え、指定のない値は RawMessage のまま残す。
+func patchRow(data, patch []byte) ([]byte, error) {
+	row, changes, err := importObjects(data, patch)
 	if err != nil {
 		return nil, err
 	}
 	if kind, _ := stringOf(row, "kind"); kind != "item" && kind != "attachment" {
 		return nil, invalid
 	}
-	changes, err := object(patch)
+	maps.Copy(row, changes)
+	return json.Marshal(row)
+}
+
+// 個人用から写すのは details だけにする。来歴のキーが増えても共有されないよう、新しい行を組み立てる。
+func personalItem(data, request []byte) ([]byte, error) {
+	source, values, err := importObjects(data, request)
 	if err != nil {
 		return nil, err
 	}
-	maps.Copy(row, changes)
+	kind, _ := stringOf(source, "kind")
+	status, _ := stringOf(source, "status")
+	details := source["details"]
+	if kind != "item" || status != "recovered" || len(details) == 0 || details[0] != '{' {
+		return nil, invalid
+	}
+	var at int64
+	if json.Unmarshal(values["at"], &at) != nil || at <= 0 || at > 253402300799 {
+		return nil, invalid
+	}
+	row := map[string]json.RawMessage{
+		"kind": json.RawMessage(`"item"`), "status": json.RawMessage(`"recovered"`), "details": details,
+		"vault_created_at": values["at"], "vault_updated_at": values["at"],
+	}
+	for _, key := range []string{"id", "vault_title", "vault_category"} {
+		if s, ok := stringOf(values, key); !ok || (key == "id" && s == "") {
+			return nil, invalid
+		}
+		row[key] = values[key]
+	}
+	// 移行元の location と照合した結果を Swift から受け取る。
+	if _, present := values["vault_url"]; present {
+		url, ok := stringOf(values, "vault_url")
+		if !ok {
+			return nil, invalid
+		}
+		if url != "" {
+			if string(values["vault_url_confirmed"]) != "true" {
+				return nil, invalid
+			}
+			row["vault_url"] = values["vault_url"]
+			row["vault_url_confirmed"] = values["vault_url_confirmed"]
+		}
+	}
+	if raw, present := values["vault_login_origins"]; present {
+		var origins []json.RawMessage
+		if json.Unmarshal(raw, &origins) != nil || origins == nil {
+			return nil, invalid
+		}
+		for _, origin := range origins {
+			if origin[0] != '"' {
+				return nil, invalid
+			}
+		}
+		if len(origins) != 0 {
+			row["vault_login_origins"] = raw
+		}
+	}
 	return json.Marshal(row)
 }
 
@@ -602,6 +665,8 @@ func KTTransform(op C.int, input *C.uint8_t, n C.size_t, arg *C.uint8_t, m C.siz
 		result, err = decryptWith(a, b)
 	case 9:
 		result, err = patchRow(a, b)
+	case 10:
+		result, err = personalItem(a, b)
 	default:
 		return 1
 	}

@@ -45,14 +45,25 @@ extension RoundTrip {
         a.unlock(pass)
         try await settle(a)
         a.acceptTrust()
-        require(a.canModify && !a.isPersonal && !a.canModifyFromBrowser && a.shared?.editable == true, "編集者として開く")
+        require(a.canModify && !a.isPersonal && a.canModifyFromBrowser && a.shared?.editable == true, "編集者として開く")
         require(a.message == SharedVaultError.soleEditor.errorDescription, "編集者が1人なら警告する")
         a.message = nil
 
-        // 項目を足して保存する。共有フォルダには保管庫のほかに何も作らない。
-        a.startEdit(new: .login)
+        // Chrome の承認のパネルからは、編集者が項目を作れる。名簿の変更や取り込みのシートを出しているあいだは、秘密を渡さない。
+        let origin = LoginOrigin(request: "https://sns.example.org")!
+        let browserGeneration = a.vaultGeneration
+        a.beginSharedOperation(.members)
+        require(a.readiness == .busy && a.vaultGeneration != browserGeneration && !a.startNewLogin(for: origin), "名簿の変更のあいだは Chrome に応じない")
+        a.endSharedOperation()
+        a.showingMembers = true
+        require(a.readiness == .busy, "メンバーの確認のあいだは Chrome に応じない")
+        a.showingMembers = false
+
+        // 項目を足して保存する。保存は利用者が行う。共有フォルダには保管庫のほかに何も作らない。
+        require(a.readiness == .ready && a.startNewLogin(for: origin) && a.draft?.website == origin.text, "Chrome から新しい項目の下書きを作る")
         a.draft?.title = "勉強会のSNS"
         try a.apply(a.draft!)
+        require(a.dirty && a.shared?.generation == 1, "Chrome からの書き換えでは自動で保存しない")
         a.save(asCopy: true)
         require(!a.busy && a.dirty, "共有用では別名で保存しない")
         a.save(asCopy: false)

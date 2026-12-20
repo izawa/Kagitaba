@@ -446,10 +446,10 @@ struct VaultDocument {
 
 extension VaultDocument {
     /// 選んだ項目と添付だけを、新しい識別子で summary の直前に加える。
-    func importing(from source: VaultDocument, selections: [ImportSelection]) throws -> ImportResult {
+    func importing(from source: VaultDocument, selections: [ImportSelection], mode: ImportMode = .backup) throws -> ImportResult {
         let items = Dictionary(uniqueKeysWithValues: source.entries.map { ($0.id, $0) })
         guard !selections.isEmpty, Set(selections.map(\.itemRow)).count == selections.count else {
-            throw SharedVaultError.invalidBackup
+            throw mode.invalidSelection
         }
         var ids = ImportIDs()
         try ids.reserve(lines)
@@ -459,26 +459,17 @@ extension VaultDocument {
         var children: [Int: [Int]] = [:]
         var nextRow: Int { lines.count - 1 + additions.count }
 
-        func copy(_ row: Int, patch: [String: Any]) throws -> Data {
-            let line = source.lines[row]
-            guard SharedVault.addedInKagitaba(line) else { throw SharedVaultError.format }
-            return try VaultCodec.transform(9, line, JSONSerialization.data(withJSONObject: patch))
-        }
-
         for selection in selections {
-            guard let item = items[selection.itemRow] else { throw SharedVaultError.invalidBackup }
+            guard let item = items[selection.itemRow] else { throw mode.invalidSelection }
             let selected = try selection.attachments(in: source)
             let parent = ids.next()
             let row = nextRow
-            var patch: [String: Any] = ["id": parent]
-            if item.deleted { patch["deleted"] = false }
             addedRows.append(row)
-            additions.append(try copy(item.id, patch: patch))
+            additions.append(try mode.itemLine(source.lines[item.id], item: item, id: parent))
             for attachment in selected {
-                guard let data = try? VaultCodec.transform(4, source.lines[attachment.id]) else { throw VaultError.attachmentData }
-                guard data.count <= AttachmentFile.limit else { throw VaultError.attachmentLimit }
                 children[row, default: []].append(nextRow)
-                additions.append(try copy(attachment.id, patch: ["id": ids.next(), "parent_candidate": parent]))
+                additions.append(try mode.attachmentLine(source.lines[attachment.id], attachment: attachment,
+                                                         id: ids.next(), parent: parent))
             }
         }
         let count = additions.count - addedRows.count

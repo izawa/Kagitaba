@@ -45,6 +45,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var sharedKeys: SharedKeysModel?
     /// 自動ロックの要求と、保管庫のロック（どの経路でも）を受けて、「自分の鍵を管理…」で入力中のパスフレーズを捨てる。
     private var lockWatch: AnyCancellable?
+    /// 「自分の鍵を管理…」で Touch ID の登録を変えたとき、解錠の欄の「Touch ID で開く」を出し直す。
+    private var enrollmentWatch: AnyCancellable?
     /// 共有用の保管庫を開いているあいだ、ウインドウのサブタイトルに共有の種類と世代を出す。
     private var sharedWatch: AnyCancellable?
 
@@ -80,6 +82,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         command("自分の鍵を管理…", #selector(showSharedKeys), "", in: shared.submenu!)
         command("メンバーを確認…", #selector(showMembers), "", in: shared.submenu!)
         command("メンバーを変更…", #selector(changeMembers), "", in: shared.submenu!)
+        command("個人用の保管庫から取り込む…", #selector(importFromPersonal), "", in: shared.submenu!)
         command("バックアップから項目を取り込む…", #selector(importFromBackup), "", in: shared.submenu!)
         command("共有保管庫を作る…", #selector(createSharedVault), "", in: shared.submenu!)
         command("作業控えを書き出す…", #selector(saveWorkingCopy), "", in: shared.submenu!)
@@ -338,7 +341,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.state = browserLink.running ? .on : .off
             return !session.sheetOpen
         }
-        if item.action == #selector(changeMembers) || item.action == #selector(importFromBackup) { return session.canChangeShared }
+        if [#selector(changeMembers), #selector(importFromBackup), #selector(importFromPersonal)].contains(item.action) { return session.canChangeShared }
         if item.action == #selector(createSharedVault) { return session.canCreateShared }
         if item.action == #selector(saveWorkingCopy) { return session.canSaveWorkingCopy }
         if item.action == #selector(showMembers) { return session.shared != nil && !session.screenLocked && !session.sheetOpen }
@@ -470,6 +473,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func changeMembers() { session.beginSharedOperation(.members) }
     /// 「バックアップから項目を取り込む…」。未保存の編集があるときは使えない。
     @objc func importFromBackup() { session.beginSharedOperation(.backups) }
+    /// 「個人用の保管庫から取り込む…」。未保存の編集があるときは使えない。
+    @objc func importFromPersonal() { session.beginSharedOperation(.personal) }
     /// 「共有保管庫を作る…」。鍵と名前を選ぶシートを出す。
     @objc func createSharedVault() { session.beginCreateShared() }
     /// 「作業控えを書き出す…」。保存できなかった共有保管庫の編集を、この Mac に残す。
@@ -478,7 +483,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func showSharedKeys() {
         if sharedKeysWindow == nil {
             let store = SharedKeyStore()
-            let model = SharedKeysModel(store: store, signing: .secureEnclave(root: store.root))
+            let model = SharedKeysModel(store: store, signing: .secureEnclave(root: store.root), enrollments: .keychain)
             let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "自分の鍵を管理"
             window.isRestorable = false
@@ -491,6 +496,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             lockWatch = session.$lockRequests.dropFirst().map { _ in () }
                 .merge(with: session.$document.dropFirst().filter { $0 == nil }.map { _ in () })
                 .sink { [weak model] in model?.cancelInput() }
+            enrollmentWatch = model.$enrollmentStatus.dropFirst().sink { [weak session] _ in session?.refreshUnlockOptions() }
         }
         sharedKeys?.refresh()
         NSApp.activate(ignoringOtherApps: true)

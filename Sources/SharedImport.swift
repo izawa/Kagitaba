@@ -9,6 +9,74 @@ extension SharedVault {
     }
 }
 
+extension Entry {
+    /// 個人用から取り込めない理由を、項目を選ぶときと実際に取り込むときの両方で使う。
+    var personalImportBlockReason: String? {
+        if category == "system.Tombstone" { return "削除記録は取り込めません。" }
+        if status != "recovered" { return "項目を復号できませんでした。" }
+        if undetermined { return "削除の状態が決まっていません。" }
+        if !editable { return "編集できない項目です。" }
+        // 正規の形（https のオリジン）でない値や多すぎる値は、Chrome の照合では除かれるが、共有すると全員に渡るので、項目ごと拒む。
+        if loginOriginsBroken || loginOrigins.count > VaultDocument.loginOriginLimit
+            || Set(loginOrigins).count != loginOrigins.count
+            || !loginOrigins.allSatisfy({ LoginOrigin(request: $0)?.text == $0 }) { return "ログイン先の形式が正しくありません。" }
+        return nil
+    }
+}
+
+private struct PersonalImportError: LocalizedError {
+    let reason: String
+    var errorDescription: String? { reason }
+}
+
+enum ImportMode: Sendable {
+    case backup
+    case personal(at: Int)   // 取り込み時刻（Unix 秒）
+
+    var invalidSelection: Error {
+        switch self {
+        case .backup: return SharedVaultError.invalidBackup
+        case .personal: return PersonalImportError(reason: "取り込む項目を選び直してください。")
+        }
+    }
+
+    private func copy(_ line: Data, patch: [String: Any]) throws -> Data {
+        guard SharedVault.addedInKagitaba(line) else { throw SharedVaultError.format }
+        return try VaultCodec.transform(9, line, JSONSerialization.data(withJSONObject: patch))
+    }
+
+    func itemLine(_ line: Data, item: Entry, id: String) throws -> Data {
+        switch self {
+        case .backup:
+            var patch: [String: Any] = ["id": id]
+            if item.deleted { patch["deleted"] = false }
+            return try copy(line, patch: patch)
+        case .personal(let at):
+            if let reason = item.personalImportBlockReason { throw PersonalImportError(reason: reason) }
+            var request: [String: Any] = ["id": id, "vault_title": item.title, "vault_category": item.category,
+                                          "vault_login_origins": item.loginOrigins, "at": at]
+            // source_base64 を除くと移行元の location と比べられないので、取り込み元で判定する。
+            if item.websiteVerified && !item.website.isEmpty {
+                request["vault_url"] = item.website
+                request["vault_url_confirmed"] = true
+            }
+            return try VaultCodec.transform(10, line, JSONSerialization.data(withJSONObject: request))
+        }
+    }
+
+    func attachmentLine(_ line: Data, attachment: VaultAttachment, id: String, parent: String) throws -> Data {
+        // 操作4は移行元の復号候補も読めるので、取り込める添付かを先に確かめる。
+        guard attachment.source == .vault, let data = try? VaultCodec.transform(4, line) else { throw VaultError.attachmentData }
+        guard data.count <= AttachmentFile.limit else { throw VaultError.attachmentLimit }
+        switch self {
+        case .backup:
+            return try copy(line, patch: ["id": id, "parent_candidate": parent])
+        case .personal:
+            return try PendingAttachment(name: attachment.name, data: data, parent: parent, id: id).line
+        }
+    }
+}
+
 struct ImportSelection: Sendable {
     let itemRow: Int
     let attachmentRows: Set<Int>
