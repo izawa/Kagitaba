@@ -3,7 +3,7 @@ import CryptoKit
 import Darwin
 
 enum VaultError: LocalizedError {
-    case unreadable, format, readOnly, unlock, seal, invalidDetails, conflict, exists, duplicate, write, busy, durability, limit, backup, reservedName
+    case unreadable, format, readOnly, sharedDurability, unlock, seal, invalidDetails, conflict, exists, duplicate, write, busy, durability, limit, backup, reservedName
     case attachmentLimit, attachmentCapacity, attachmentParent, attachmentDuplicate, attachmentData, attachmentACL
     var errorDescription: String? {
         switch self {
@@ -14,6 +14,7 @@ enum VaultError: LocalizedError {
         case .attachmentData: return "添付のデータを読み取れません。"
         case .attachmentACL: return "保存先のフォルダのアクセス権（ACL）により、ほかの利用者もファイルを読める可能性があります。別のフォルダを選んでください。"
         case .unreadable: return "通常のローカルファイルを選び、読み取り権限を確認してください。"
+        case .sharedDurability: return "共有保管庫を書き込みましたが、ディスクとの同期に失敗しました。この Mac の記録は進めていません。開き直して中身を確かめてください。"
         case .readOnly: return "この保管庫は閲覧のみで開いています。"
         case .format: return "AgileDump のスキーマ 1 または 2 の保管庫を開いてください。"
         case .unlock: return "復号できません。アーカイブ用のパスフレーズとファイルを確認してください。"
@@ -420,6 +421,16 @@ struct VaultDocument {
 
     private static func serializedSize(_ lines: [Data]) -> Int { lines.reduce(0) { $0 + $1.count + 1 } }
 
+    /// header と summary を除いた行（項目、添付など）を、順序を変えずに LF でつないだもの。共有用の保管庫の本文に使う。
+    /// entries から組み立て直すと、項目に結び付いていない添付が失われるので、行をそのまま使う。
+    func sharedContent() throws -> Data {
+        let inner = lines.dropFirst().dropLast()
+        guard Self.serializedSize(Array(inner)) <= VaultCodec.limit else { throw VaultError.limit }
+        var result = Data()
+        for line in inner { result.append(line); result.append(10) }
+        return result
+    }
+
     func serialized() throws -> Data {
         let count = Self.serializedSize(lines)
         guard count <= VaultCodec.limit else { throw VaultError.limit }
@@ -429,7 +440,7 @@ struct VaultDocument {
     }
 }
 
-// ディレクトリのロックを共有するアプリ間では、同じ版への同時保存は一度だけ成功する。
+// 同じロックを使うアプリ間では、同じ世代への同時保存は一度だけ成功する。
 enum VaultFile {
     static func read(_ url: URL) throws -> Data {
         return try read(at: AT_FDCWD, name: url.path)
@@ -462,30 +473,60 @@ enum VaultFile {
     /// 同じ日時の世代に付ける番号の上限。
     private static let maxBackupNumber = 9999
 
-    /// バックアップを置くディレクトリの名前。保管庫と同じディレクトリに作る。
+    /// 個人用のバックアップは保管庫と同じフォルダの下に置く。
     static func backupDirectoryName(for name: String) -> String { name + ".backups" }
 
-    /// 上書き保存では、置き換える前の版を backups ディレクトリに残してから置き換える。
-    /// purgeBackups のときは前の版を残さず、置き換えに成功したらバックアップをすべて消す。
+    enum WritePolicy {
+        case personal(purgeBackups: Bool)
+        case shared(vaultID: String, backups: URL)
+    }
+
+    /// 個人用の保管庫を保存する。purgeBackups のときは前の世代を残さず、置き換えに成功したらバックアップをすべて消す。
     @discardableResult
     static func write(_ encrypted: Data, to url: URL, expected: SHA256.Digest?, purgeBackups: Bool = false) throws -> Outcome {
+        try write(encrypted, to: url, expected: expected, policy: .personal(purgeBackups: purgeBackups), check: {}, commit: { _ in })
+    }
+
+    static func write(_ encrypted: Data, to url: URL, expected: SHA256.Digest?, policy: WritePolicy,
+                      check: () throws -> Void, commit: (Data) throws -> Void) throws -> Outcome {
         // 一時ファイルの名前は保存のたびに掃除するので、保管庫には使わせない。大文字と小文字を区別しないボリュームに備えて小文字で比べる。
         guard !isReserved(url.lastPathComponent) else { throw VaultError.reservedName }
         let dir = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard dir >= 0 else { throw VaultError.write }
         defer { close(dir) }
         guard owned(dir) else { throw VaultError.write }
-        let lock = try lockFolder(dir, failure: .write)
-        defer { close(lock) }
-        // 以前の版はフォルダそのものに排他ロックを取る。共有のロックを取れれば、そのあいだ以前の版は保存を始められない。
-        // 取れなくても保存は止めない（ほかのアカウントがフォルダのロックを握って保存を妨げられないように）。
-        _ = flock(dir, LOCK_SH | LOCK_NB)
-        // 強制終了などで残った一時ファイル（そのときの保管庫の全体の複製）を消す。ロックはフォルダ単位で、Kagitaba は
-        // どの保管庫の保存でもこのロックを取るので、ここで残っているものは途中で止まった保存の残りである。
-        // 以前の版はフォルダそのものにロックを取っていたので、同じフォルダで以前の版と同時に保存しないこと。
         let name = url.lastPathComponent
-        let swept = sweepPartials(in: dir)
-        let tmp = try stage(encrypted, in: dir)
+        switch policy {
+        case .personal(let purgeBackups):
+            let lock = try lockFolder(dir, failure: .write)
+            defer { close(lock) }
+            // 以前のバージョンではフォルダそのものに排他ロックを取る。その保存を防ぐために共有ロックも試みる。
+            // ほかのアカウントがフォルダをロックしても保存を妨げられないよう、取得できなくても保存する。
+            _ = flock(dir, LOCK_SH | LOCK_NB)
+            return try save(encrypted, in: dir, name: name, expected: expected, prefix: partialPrefix, purgeBackups: purgeBackups)
+        case .shared(let vaultID, let backups):
+            let fd = open(backups.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw VaultError.backup }
+            defer { close(fd) }
+            guard owned(fd) else { throw VaultError.backup }
+            // バックアップを直接開いて保存すると、古い世代を消すときに保存先も消えるので、同じフォルダには保存しない。
+            var a = stat(), b = stat()
+            guard fstat(dir, &a) == 0, fstat(fd, &b) == 0, a.st_dev != b.st_dev || a.st_ino != b.st_ino else { throw VaultError.write }
+            let lock = try lockFolder(fd, failure: .backup)
+            defer { close(lock) }
+            try check()
+            let outcome = try save(encrypted, in: dir, name: name, expected: expected,
+                                   prefix: sharedPrefix + vaultID + "-", lockedBackups: fd)
+            if outcome.synced { try commit(read(at: dir, name: name)) }
+            return outcome
+        }
+    }
+
+    /// 共有用では、呼び出し側でロックしたバックアップのフォルダを読み戻しが終わるまで使う。
+    private static func save(_ encrypted: Data, in dir: Int32, name: String, expected: SHA256.Digest?,
+                             prefix: String, purgeBackups: Bool = false, lockedBackups: Int32? = nil) throws -> Outcome {
+        let swept = sweepPartials(in: dir, prefix: prefix)
+        let tmp = try stage(encrypted, in: dir, prefix: prefix)
         defer { unlinkat(dir, tmp, 0) }
         guard let expected else {
             guard linkat(dir, tmp, dir, name, 0) == 0 else { throw errno == EEXIST ? VaultError.exists : VaultError.write }
@@ -497,12 +538,20 @@ enum VaultFile {
         }
         guard let current = unchanged() else { throw VaultError.conflict }
         // バックアップを消すときは、ディレクトリがなければ消すものもない。開けないときは残ったものとして伝える。
-        var (backups, reachable) = try purgeBackups ? existingBackupDirectory(in: dir, for: name) : (backupDirectory(in: dir, for: name), true)
-        defer { if backups >= 0 { close(backups) } }
+        var backups: Int32
+        var reachable = true
+        if let lockedBackups {
+            backups = lockedBackups
+        } else if purgeBackups {
+            (backups, reachable) = existingBackupDirectory(in: dir, for: name)
+        } else {
+            backups = try backupDirectory(in: dir, for: name)
+        }
+        defer { if lockedBackups == nil && backups >= 0 { close(backups) } }
         // バックアップのフォルダでも一時ファイルを作って掃除するので、そのフォルダの中の保管庫の保存と重ならないようロックを取る。
-        // すべて消すときにロックを取れなければ（以前の版が作った読み取り専用のフォルダなど）、本体は更新し、消し残しとして伝える。
+        // すべて消すときにロックを取れなければ、本体は更新し、消し残しとして伝える。
         var backupLock: Int32 = -1
-        if backups >= 0 {
+        if lockedBackups == nil && backups >= 0 {
             do { backupLock = try lockFolder(backups, failure: .backup) } catch VaultError.backup where purgeBackups {
                 close(backups)
                 (backups, reachable) = (-1, false)
@@ -510,33 +559,37 @@ enum VaultFile {
         }
         defer { if backupLock >= 0 { close(backupLock) } }
         if !purgeBackups {
-            try keepBackup(current, in: backups)
+            try keepBackup(current, in: backups, prefix: prefix)
             // バックアップを書くあいだに、ロックを取らないアプリが本体を変えていないかを確かめ直す。
             guard unchanged() != nil else { throw VaultError.conflict }
         }
         guard renameat(dir, tmp, dir, name) == 0 else { throw VaultError.write }
         // 新しい本体を同期できなかったときは、戻れるように古い世代を消さない。
         guard fsync(dir) == 0 else { return Outcome(synced: false, backupsLeft: purgeBackups) }
-        let pruned = backups >= 0 ? prune(backups, keeping: purgeBackups ? 0 : backupGenerations) : reachable
+        let pruned = backups >= 0 ? prune(backups, keeping: purgeBackups ? 0 : backupGenerations, prefix: prefix) : reachable
         // バックアップをすべて消すときは、保管庫のフォルダに残った一時ファイルも消せたかを含める。
         return Outcome(synced: true, backupsLeft: !pruned || (purgeBackups && !swept))
     }
 
     private static let partialPrefix = ".kagitaba-", partialSuffix = ".partial"
+    private static let sharedPrefix = partialPrefix + "shared-"
     /// 保存の排他に使うロックファイルの名前。フォルダごとに一つ置き、消さない。
     private static let lockName = ".kagitaba.lock"
 
     /// 保管庫の保存や添付の書き出しに使えない名前か。大文字と小文字を区別しないボリュームに備えて小文字で比べる。
     static func isReserved(_ name: String) -> Bool {
         let lower = name.lowercased()
-        return lower == lockName || isPartial(lower)
+        if lower == lockName || isPartial(lower, prefix: partialPrefix) { return true }
+        guard lower.hasPrefix(sharedPrefix) else { return false }
+        let id = lower.dropFirst(sharedPrefix.count).prefix(32)
+        return id.count == 32 && id.allSatisfy(\.isHexDigit) && isPartial(lower, prefix: sharedPrefix + id + "-")
     }
 
     /// フォルダの中のロックファイルに排他ロックを取り、その記述子を返す。閉じるとロックを放す。
     /// フォルダそのものに取ると、そのフォルダを読めるほかのアカウントもロックを握れるので、自分だけが開けるファイルに取る。
     /// ロックファイルは、自分が所有し、ほかの利用者に権限も ACL もなく、ほかの名前（ハードリンク）がない空の通常のファイルに限る。
     /// 合わなければ failure を、ほかの Kagitaba が保存中なら busy を投げる。
-    private static func lockFolder(_ dir: Int32, failure: VaultError) throws -> Int32 {
+    static func lockFolder(_ dir: Int32, failure: VaultError) throws -> Int32 {
         let fd = openat(dir, lockName, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw failure }
         var info = stat()
@@ -565,18 +618,16 @@ enum VaultFile {
         return false
     }
 
-    /// Kagitaba が作る一時ファイルの名前（.kagitaba-<UUID>.partial）かどうか。
-    private static func isPartial(_ name: String) -> Bool {
-        guard name.hasPrefix(partialPrefix), name.hasSuffix(partialSuffix) else { return false }
-        return UUID(uuidString: String(name.dropFirst(partialPrefix.count).dropLast(partialSuffix.count))) != nil
+    /// 接頭辞に UUID と .partial が続く名前かどうかを確かめる。
+    private static func isPartial(_ name: String, prefix: String) -> Bool {
+        guard name.hasPrefix(prefix), name.hasSuffix(partialSuffix) else { return false }
+        return UUID(uuidString: String(name.dropFirst(prefix.count).dropLast(partialSuffix.count))) != nil
     }
 
-    /// ディレクトリの中の一時ファイル（.kagitaba-<UUID>.partial）のうち、自分が所有する通常のファイルを消して同期する。
-    /// すべて消せたかどうかを返す。呼び出し側は、そのディレクトリで保存中の Kagitaba がないことをロックで確かめておく。
-    /// 保管庫はこの名前で保存できない（VaultError.reservedName）ので、規則に合うものは Kagitaba の一時ファイルである。
-    private static func sweepPartials(in dir: Int32) -> Bool {
+    /// 個人用と共有用ではロックの範囲が違うため、取得したロックに対応する一時ファイルだけを消す。
+    private static func sweepPartials(in dir: Int32, prefix: String) -> Bool {
         var partials: [String] = []
-        guard eachName(in: dir, { if isPartial($0) { partials.append($0) } }) else { return false }
+        guard eachName(in: dir, { if isPartial($0, prefix: prefix) { partials.append($0) } }) else { return false }
         guard !partials.isEmpty else { return true }
         return unlinkOwned(partials, in: dir)
     }
@@ -599,8 +650,8 @@ enum VaultFile {
     }
 
     /// 一時ファイルに書いて同期し、読み戻して確かめる。作った一時ファイルの名前を返す。消すのは呼び出し側。
-    private static func stage(_ data: Data, in dir: Int32) throws -> String {
-        let tmp = partialPrefix + UUID().uuidString + partialSuffix
+    private static func stage(_ data: Data, in dir: Int32, prefix: String) throws -> String {
+        let tmp = prefix + UUID().uuidString + partialSuffix
         let fd = openat(dir, tmp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw VaultError.write }
         do {
@@ -636,8 +687,8 @@ enum VaultFile {
         return (fd, true)
     }
 
-    /// 置き換える前の版を、保存した日時の名前で残す。最新の世代と同じ内容なら作らない。
-    private static func keepBackup(_ data: Data, in backups: Int32) throws {
+    /// 置き換える前の暗号文を、保存した日時の名前で残す。最新の世代と同じ内容なら作らない。
+    private static func keepBackup(_ data: Data, in backups: Int32, prefix: String) throws {
         guard let names = backupNames(in: backups) else { throw VaultError.backup }
         let latest = names.last
         // 同じ内容の世代を使うときも、前回の同期の失敗に備えて同期し直す。
@@ -646,7 +697,7 @@ enum VaultFile {
             return
         }
         let tmp: String
-        do { tmp = try stage(data, in: backups) } catch { throw VaultError.backup }
+        do { tmp = try stage(data, in: backups, prefix: prefix) } catch { throw VaultError.backup }
         defer { unlinkat(backups, tmp, 0) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -705,11 +756,11 @@ enum VaultFile {
         return (parts[0] + "-" + parts[1], n)
     }
 
-    /// 古い世代から消し、新しい順に keeping 個を残す。強制終了で残った一時ファイル（古い版の複製）も消す。
+    /// 古い世代から消し、新しい順に keeping 個を残す。強制終了で残った同じ接頭辞の一時ファイルも消す。
     /// すべて消せたかどうかを返す。
-    private static func prune(_ backups: Int32, keeping: Int) -> Bool {
+    private static func prune(_ backups: Int32, keeping: Int, prefix: String) -> Bool {
         guard let names = backupNames(in: backups) else { return false }
         let removed = unlinkOwned(Array(names.dropLast(keeping)), in: backups)
-        return sweepPartials(in: backups) && removed
+        return sweepPartials(in: backups, prefix: prefix) && removed
     }
 }

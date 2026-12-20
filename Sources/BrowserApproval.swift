@@ -261,7 +261,7 @@ final class BrowserApproval {
         guard hold == nil, let document = session.document else { return finish(connection, "busy", r) }
         // 一致する項目がなくても枠を取って画面を出し、利用者が閉じるか期限が来るまで応答しない。
         let candidates = document.loginCandidates(for: origin)
-        let canModify = session.canModify
+        let canModify = session.canModifyFromBrowser
         // 一致する項目の有無にかかわらず探す（有無が応答時間に表れないように）。
         let suggestedItems = canModify ? document.unverifiedMatches(for: origin) : []
         let suggested = suggestedItems.map(\.row)
@@ -278,7 +278,7 @@ final class BrowserApproval {
         request.returnTo = returnTo
         if hold?.addable == true {
             request.loadAddable = { [weak self] in
-                guard let self, self.session.canModify, let current = self.hold, current.id == id,
+                guard let self, self.session.canModifyFromBrowser, let current = self.hold, current.id == id,
                       self.session.vaultGeneration == current.generation else { return [] }
                 // 一致する項目があるときは、勧めた項目だけ（要求を受けたときに読んだもの）。保管庫の世代が同じなので、そのまま使える。
                 return current.addOnly == nil ? self.session.document?.loginItemsForAdding() ?? [] : suggestedItems
@@ -296,9 +296,9 @@ final class BrowserApproval {
         switch answer {
         case .approve(let chosen) where current.rows[chosen] != nil:
             row = chosen
-        case .addOrigin(let target, let uuid) where session.canModify && current.addable && current.addOnly?.contains(target) != false:
+        case .addOrigin(let target, let uuid) where session.canModifyFromBrowser && current.addable && current.addOnly?.contains(target) != false:
             return addOrigin(current, target, uuid)
-        case .createItem where session.canModify:
+        case .createItem where session.canModifyFromBrowser:
             return createItem(current)
         case .addOrigin, .createItem:
             // 閲覧のみの場合や、追加先を選べない場合は、要求を取り消して変更を拒む。
@@ -326,7 +326,7 @@ final class BrowserApproval {
         hold = nil
         finish(current.connection, "cancelled", current.r)
         checkIdle()
-        let added = session.canModify && session.vaultGeneration == current.generation &&
+        let added = session.canModifyFromBrowser && session.vaultGeneration == current.generation &&
             session.document?.loginItemsForAdding().contains(where: { $0.row == row && $0.uuid == uuid }) == true &&
             session.addLoginOrigin(current.origin, row: row, uuid: uuid)
         // 結果の画面は、ロックや連携を切ったときに閉じる。加えると世代が変わり reset が呼ばれるので、そのあとで控える。
@@ -346,7 +346,7 @@ final class BrowserApproval {
         lingering?()
         lingering = current.dismiss
         checkIdle()
-        guard session.canModify, session.vaultGeneration == current.generation, session.startNewLogin(for: current.origin) else { return false }
+        guard session.canModifyFromBrowser, session.vaultGeneration == current.generation, session.startNewLogin(for: current.origin) else { return false }
         // 開けたら画面は閉じるので、控えを手放す（閉じられなかった画面だけを、ロックなどで閉じる）。
         lingering = nil
         bringForward()

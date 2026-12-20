@@ -18,6 +18,17 @@ enum PrivateDirectory {
     }
 }
 
+enum SharedFingerprint {
+    static func hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func display(_ fingerprint: String) -> String {
+        let hex = Array(fingerprint)
+        return stride(from: 0, to: hex.count, by: 8).map { String(hex[$0..<min($0 + 8, hex.count)]) }.joined(separator: " ")
+    }
+}
+
 /// 共有用の保管庫を開く、自分の復号用の鍵（X25519）の公開鍵の側。秘密鍵はファイルの中にだけ置き、この型には持たない。
 /// 形と置き場所は docs/sharing.md の「鍵」のとおり。
 struct SharedKey: Identifiable, Hashable, Sendable {
@@ -32,22 +43,21 @@ struct SharedKey: Identifiable, Hashable, Sendable {
     }
 
     /// 指紋。公開鍵の文字列（age1…）の UTF-8 のバイト列の SHA-256 を、16進数の小文字で書いたもの。
-    var fingerprint: String {
-        SHA256.hash(data: Data(recipient.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
+    var fingerprint: String { SharedFingerprint.hex(Data(recipient.utf8)) }
 
     /// GUI に出す指紋。8桁ずつ空白で区切る。
-    var displayFingerprint: String {
-        let hex = Array(fingerprint)
-        return stride(from: 0, to: hex.count, by: 8).map { String(hex[$0..<min($0 + 8, hex.count)]) }.joined(separator: " ")
-    }
+    var displayFingerprint: String { SharedFingerprint.display(fingerprint) }
 
-    /// 担当者に渡す1行の JSON（閲覧者の形。署名用の鍵は含めない）。
-    func memberString(name: String, email: String) -> String {
-        struct Member: Encodable { let format, name, email, recipient: String }
+    /// 担当者に渡す1行の JSON を作る。閲覧者の場合は署名用の公開鍵を省く。
+    func memberString(name: String, email: String, signingKey: Data? = nil) -> String {
+        struct Member: Encodable {
+            let format, name, email, recipient: String
+            let signing_key: Data?
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = (try? encoder.encode(Member(format: "kagitaba-member-1", name: name, email: email, recipient: recipient))) ?? Data()
+        let member = Member(format: "kagitaba-member-1", name: name, email: email, recipient: recipient, signing_key: signingKey)
+        let data = (try? encoder.encode(member)) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
 }
@@ -76,7 +86,7 @@ struct SharedKeyStore: Sendable {
     func fileURL(for key: SharedKey) -> URL { directory.appendingPathComponent(key.recipient + ".age") }
 
     /// 鍵のフォルダまでの各フォルダが、自分だけが使えるフォルダであることを確かめる。なければ作る。
-    private func ready() throws {
+    func ready() throws {
         guard [root, root.appendingPathComponent("Shared", isDirectory: true), directory].allSatisfy(PrivateDirectory.prepare) else {
             throw SharedKeyError.directory
         }

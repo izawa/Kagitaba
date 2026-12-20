@@ -4,7 +4,7 @@ import Security
 
 /// 共有用の保管庫（スキーマ 3）の失敗。docs/sharing.md の「信頼」の表の動作に対応する。
 enum SharedVaultError: LocalizedError, Equatable {
-    case format, signature, notMember, noKey, record, typedOnly
+    case format, signature, notMember, noKey, record, typedOnly, recordChanged, staleRecord, readBack, noSigner, soleEditor, backup
     case rollback(file: Int, recorded: Int)
     case conflict(generation: Int)
     case otherHistory(generation: Int)
@@ -13,6 +13,15 @@ enum SharedVaultError: LocalizedError, Equatable {
         case .format: return "共有保管庫の形式が正しくありません。ファイルが壊れているか、Kagitaba 以外で書き換えられています。"
         case .signature: return "共有保管庫の署名を確かめられません。編集者以外が書き換えたおそれがあるので、開きません。"
         case .typedOnly: return "共有保管庫は Touch ID では開けません。自分の鍵のパスフレーズを入力してください。"
+        case .noSigner: return "この鍵には、この Mac の署名用の鍵がありません。「自分の鍵を管理…」で署名用の鍵を作ってください。"
+        case .backup: return "この Mac のバックアップのフォルダを使えないため、保存できません。フォルダのアクセス権を確かめてください。未保存の編集は「ファイル」→「共有保管庫」→「作業控えを書き出す…」で残せます。"
+        case .soleEditor: return "編集者はあなた1人です。この Mac の署名用の鍵を失うと、共有保管庫を作り直すことになります。"
+        case .recordChanged: return "確かめているあいだに、この Mac の記録が変わりました。保管庫を開き直してください。"
+        case .staleRecord:
+            return "この Mac は、編集を始めたあとに、この共有保管庫の新しい世代を受け入れています。上書きしないよう保存を止めました。"
+                + "「ファイル」→「共有保管庫」→「作業控えを書き出す…」で編集を残してから、開き直して変更を入れ直してください。"
+        case .readBack:
+            return "共有保管庫を書き込みましたが、読み戻した中身を確かめられませんでした。この Mac の記録は進めていません。開き直して中身を確かめてください。"
         case .notMember: return "この共有保管庫の名簿に、あなたの鍵がありません。担当者に確かめてください。"
         case .noKey: return "この共有保管庫を開ける鍵がありません。「ファイル」→「共有保管庫」→「自分の鍵を管理…」で鍵を確かめ、パスフレーズを確かめてください。"
         case .record: return "この Mac に記録した、共有保管庫の世代を読めません。キーチェーンを確かめてください。"
@@ -22,6 +31,19 @@ enum SharedVaultError: LocalizedError, Equatable {
             return "このファイルの第\(generation)世代は、この Mac が前に開いた第\(generation)世代と中身が違います。2人の編集者が同じ世代から保存した可能性があるので、開きません。担当者に確かめてください。"
         case .otherHistory(let generation):
             return "このファイルは、この Mac が前に開いた第\(generation)世代の続きではありません。別の履歴の可能性があるので、開きません。担当者に確かめてください。"
+        }
+    }
+}
+
+extension SharedVaultError {
+    /// 世代番号を除いた種類。記録と食い違う種類かを比べるために使う。
+    enum Kind { case rollback, conflict, otherHistory, other }
+    var kind: Kind {
+        switch self {
+        case .rollback: return .rollback
+        case .conflict: return .conflict
+        case .otherHistory: return .otherHistory
+        default: return .other
         }
     }
 }
@@ -39,9 +61,11 @@ struct SharedMember: Codable, Equatable, Sendable {
 }
 
 /// 検証を終えた世代。digest は世代のハッシュ D[i]（16進数の小文字）。
+/// signerKey は、署名の検証に使った公開鍵（Base64）。自分の署名かどうかは、ID でなくこの鍵で比べる。
 struct SharedRevision: Equatable, Sendable {
     let generation: Int
     let signer: String
+    let signerKey: String
     let editors: [SharedEditor]
     let digest: String
 }
@@ -54,6 +78,9 @@ struct SharedVault {
     let revisions: [SharedRevision]
     let members: [SharedMember]
     let document: VaultDocument
+    /// header の行と、第1世代から最新までの revision と signature の行。どれも LF を含む元のバイト列で、次の世代を足すときにそのまま使う。
+    let headerLine: Data
+    let signedLines: Data
     var latest: SharedRevision { revisions[revisions.count - 1] }
 
     static let domain = Data("Kagitaba shared vault revision v1".utf8) + [0]
@@ -120,7 +147,7 @@ struct SharedVault {
             else { throw SharedVaultError.signature }
             let message = Self.domain + headerLine + lines[index]
             guard key.isValidSignature(ecdsa, for: message) else { throw SharedVaultError.signature }
-            revisions.append(SharedRevision(generation: generation, signer: revision.signer, editors: revision.editors,
+            revisions.append(SharedRevision(generation: generation, signer: revision.signer, signerKey: signer.key, editors: revision.editors,
                                             digest: Self.hex(SHA256.hash(data: message))))
             bodyHash = revision.body_sha256
             index += 2
@@ -145,6 +172,8 @@ struct SharedVault {
         do { document = try VaultDocument(inner) } catch { throw SharedVaultError.format }
 
         vaultID = header.vault_id
+        self.headerLine = Data(headerLine)
+        self.signedLines = Data(plain[lines[1].startIndex..<lines[index].startIndex])
         self.revisions = revisions
         members = roster.members
     }
@@ -180,6 +209,46 @@ struct SharedVault {
     }
 }
 
+extension SharedVault {
+    /// 次の世代のファイル（暗号化する前の中身）を組み立てる。名簿と編集者は変えない（変えるのは第4段階）。
+    /// content は項目と添付の行（VaultDocument.sharedContent）。sign はメッセージに署名し、r‖s の 64 バイトを返す。
+    func appending(content: Data, signer id: String, sign: (Data) throws -> Data) throws -> Data {
+        try Self.assemble(header: headerLine, signed: signedLines, generation: latest.generation + 1, previous: latest.digest,
+                          signer: id, editors: latest.editors, members: members, content: content, sign: sign)
+    }
+
+    /// 編集者1人だけの、空の第1世代を組み立てる。editorKey は署名用の公開鍵（X9.63 形式）。
+    static func create(member: SharedMember, editorKey: Data, sign: (Data) throws -> Data) throws -> Data {
+        var id = Data(count: 16)
+        guard id.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }) == errSecSuccess else {
+            throw SharedVaultError.format
+        }
+        let header = Data("{\"kind\":\"header\",\"schema\":3,\"vault_id\":\"\(hex(id).uppercased())\"}\n".utf8)
+        return try assemble(header: header, signed: Data(), generation: 1, previous: nil, signer: member.id,
+                            editors: [SharedEditor(id: member.id, key: editorKey.base64EncodedString())], members: [member],
+                            content: Data(), sign: sign)
+    }
+
+    private static func assemble(header: Data, signed: Data, generation: Int, previous: String?, signer: String,
+                                 editors: [SharedEditor], members: [SharedMember], content: Data,
+                                 sign: (Data) throws -> Data) throws -> Data {
+        struct Roster: Encodable { let kind = "roster", nonce: String, members: [SharedMember] }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        func json(_ value: some Encodable) throws -> String { String(decoding: try encoder.encode(value), as: UTF8.self) }
+        // nonce は保存のたびに作る。あとから加わったメンバーが、過去の body_sha256 から以前の中身を推し量れないようにする。
+        let nonce = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }.base64EncodedString()
+        let body = Data((try json(Roster(nonce: nonce, members: members)) + "\n").utf8) + content + Data("{\"kind\":\"summary\"}\n".utf8)
+        // previous は第1世代でも省かず null を書く。
+        let revision = Data(("{\"kind\":\"revision\",\"generation\":\(generation),\"previous\":" + (try previous.map(json) ?? "null")
+            + ",\"signer\":" + (try json(signer)) + ",\"editors\":" + (try json(editors))
+            + ",\"body_sha256\":\"\(hex(SHA256.hash(data: body)))\"}\n").utf8)
+        let signature = try sign(domain + header + revision)
+        let signatureLine = Data("{\"kind\":\"signature\",\"value\":\"\(signature.base64EncodedString())\"}\n".utf8)
+        return header + signed + revision + signatureLine + body
+    }
+}
+
 /// 開いている共有用の保管庫の、GUI に出す情報。秘密を含まない。
 struct SharedVaultInfo: Equatable, Sendable {
     let vaultID: String
@@ -187,8 +256,11 @@ struct SharedVaultInfo: Equatable, Sendable {
     let members: [SharedMember]
     let editors: [SharedEditor]
     let confirmation: String
+    /// 編集者として開いたか。
+    let editable: Bool
 
-    init(_ vault: SharedVault) {
+    init(_ vault: SharedVault, editable: Bool = false) {
+        self.editable = editable
         vaultID = vault.vaultID
         generation = vault.latest.generation
         members = vault.members
@@ -198,10 +270,24 @@ struct SharedVaultInfo: Equatable, Sendable {
 }
 
 /// この Mac が、共有用の保管庫ごとに最後に受け入れた世代。ログインキーチェーンに置き、同期しない。
+/// 競合のあとで記録を開いた履歴に合わせるために、次の3つも持つ（docs/sharing.md の「保存と競合」）。
+/// - localKey: 記録したとき、この Mac で使えた署名用の公開鍵（Base64）。なければ nil。
+/// - firstDigest: 第1世代のハッシュ。同じ保管庫 ID の無関係な履歴に合わせないために比べる。
+/// - lastOther: localKey 以外が署名した最後の世代。合わせると捨てる世代が、すべて自分の署名だと確かめるために比べる。
 struct SharedTrustRecord: Codable, Equatable, Sendable {
     var generation: Int
     var digest: String
     var editors: [SharedEditor]
+    var localKey: String? = nil
+    var firstDigest: String? = nil
+    var lastOther: Point? = nil
+    /// 記録した世代に署名したメンバーの ID。競合のときに、記録とファイルのどちらを残すかを判断する材料として GUI に出す。
+    var signer: String? = nil
+
+    struct Point: Codable, Equatable, Sendable {
+        let generation: Int
+        let digest: String
+    }
 }
 
 /// 開いたファイルを、この Mac の記録と照らし合わせた結果。
@@ -214,21 +300,35 @@ enum SharedTrust: Equatable {
 
 extension SharedVault {
     /// docs/sharing.md の「信頼」の表のとおりに判定する。開けないときは投げる。
-    func evaluate(_ record: SharedTrustRecord?) throws -> SharedTrust {
-        let current = SharedTrustRecord(generation: latest.generation, digest: latest.digest, editors: latest.editors)
+    /// localKey は、この Mac で使える署名用の公開鍵（Base64）。記録を進めるときに一緒に記録する。
+    func evaluate(_ record: SharedTrustRecord?, localKey: String? = nil) throws -> SharedTrust {
+        let current = trustRecord(localKey: localKey)
         guard let record else { return .firstOpen }
         let m = latest.generation, n = record.generation
         if m < n { throw SharedVaultError.rollback(file: m, recorded: n) }
         if m == n {
             guard latest.digest == record.digest else { throw SharedVaultError.conflict(generation: n) }
-            return .accept(update: nil)
+            // 世代は同じでも、署名用の鍵を作ったあとなどで、記録の補足が変わることがある。
+            return .accept(update: record == current ? nil : current)
         }
         guard n >= 1, revisions[n - 1].digest == record.digest else { throw SharedVaultError.otherHistory(generation: n) }
         return .accept(update: current)
     }
 
-    var trustRecord: SharedTrustRecord {
-        SharedTrustRecord(generation: latest.generation, digest: latest.digest, editors: latest.editors)
+    func trustRecord(localKey: String? = nil) -> SharedTrustRecord {
+        let other = revisions.last { $0.signerKey != localKey }
+        return SharedTrustRecord(generation: latest.generation, digest: latest.digest, editors: latest.editors, localKey: localKey,
+                                 firstDigest: revisions[0].digest, lastOther: other.map { .init(generation: $0.generation, digest: $0.digest) },
+                                 signer: latest.signer)
+    }
+
+    /// 競合や巻き戻しで開けなかったファイルに、この Mac の記録を合わせてよいか（docs/sharing.md の「保存と競合」）。
+    /// 合わせてよいのは、記録したときと同じ署名用の鍵を持つ編集者が、自分の署名した世代だけを捨てるときに限る。
+    func canAlign(_ record: SharedTrustRecord, localKey: String) -> Bool {
+        guard record.localKey == localKey, record.firstDigest == revisions[0].digest,
+              latest.editors.contains(where: { $0.key == localKey }) else { return false }
+        guard let other = record.lastOther else { return true }
+        return other.generation >= 1 && other.generation <= revisions.count && revisions[other.generation - 1].digest == other.digest
     }
 }
 

@@ -126,14 +126,14 @@ extension RoundTrip {
         // この Mac の記録との照らし合わせ（docs/sharing.md の「信頼」の表）。
         let vault2 = try SharedVault(second)
         require(try vault2.evaluate(nil) == .firstOpen, "記録がなければ照らし合わせる")
-        require(try vault2.evaluate(vault2.trustRecord) == .accept(update: nil), "同じ世代")
-        require(try vault3.evaluate(vault2.trustRecord) == .accept(update: vault3.trustRecord), "続きの世代は記録を進める")
+        require(try vault2.evaluate(vault2.trustRecord()) == .accept(update: nil), "同じ世代")
+        require(try vault3.evaluate(vault2.trustRecord()) == .accept(update: vault3.trustRecord()), "続きの世代は記録を進める")
         func refuses(_ vault: SharedVault, _ record: SharedTrustRecord, _ expected: SharedVaultError, _ reason: String) {
             do { _ = try vault.evaluate(record); fatalError("開いた: \(reason)") } catch let error as SharedVaultError {
                 require(error == expected, "\(reason): \(error)")
             } catch { fatalError("\(reason): \(error)") }
         }
-        refuses(vault2, vault3.trustRecord, .rollback(file: 2, recorded: 3), "巻き戻し")
+        refuses(vault2, vault3.trustRecord(), .rollback(file: 2, recorded: 3), "巻き戻し")
         // 同じ第2世代から、別の中身で保存した履歴。
         var branch = fixture
         branch.history.removeLast(2)
@@ -141,14 +141,14 @@ extension RoundTrip {
         let otherBody = SharedFixture.body(members: [("A1", "editor", ra), ("C1", "viewer", rc)])
         try branch.append(signer: "A1", key: a, editors: [SharedFixture.editor("A1", a)], body: otherBody)
         let sibling = try SharedVault(branch.file(otherBody))
-        refuses(sibling, vault2.trustRecord, .conflict(generation: 2), "同じ世代の競合")
-        refuses(vault3, sibling.trustRecord, .otherHistory(generation: 2), "別の履歴")
+        refuses(sibling, vault2.trustRecord(), .conflict(generation: 2), "同じ世代の競合")
+        refuses(vault3, sibling.trustRecord(), .otherHistory(generation: 2), "別の履歴")
 
         // 記録の置き場所。
         let store = SharedTrustStore.memory()
         require(try store.load(vault2.vaultID) == nil, "記録がない")
-        try store.save(vault2.vaultID, vault2.trustRecord)
-        require(try store.load(vault2.vaultID) == vault2.trustRecord, "記録を読む")
+        try store.save(vault2.vaultID, vault2.trustRecord())
+        require(try store.load(vault2.vaultID) == vault2.trustRecord(), "記録を読む")
         print("共有保管庫の署名と世代の検証、この Mac の記録との照らし合わせを確認しました。")
     }
 }
@@ -200,14 +200,14 @@ extension RoundTrip {
         try await settle()
         var newer = fixture
         try newer.append(signer: "A1", key: signer, editors: [SharedFixture.editor("A1", signer)], body: body)
-        let newerRecord = try SharedVault(newer.file(body)).trustRecord
+        let newerRecord = try SharedVault(newer.file(body)).trustRecord()
         try trust.save(fixture.vaultID, newerRecord)
         session.acceptTrust()
         let kept = try trust.load(fixture.vaultID) == newerRecord
         require(session.document == nil && session.message == SharedVaultError.rollback(file: 1, recorded: 2).errorDescription && kept,
                 "古い世代で記録を上書きしない")
         session.message = nil
-        try trust.save(fixture.vaultID, try SharedVault(fixture.file(body)).trustRecord)   // 以下の試験のために、第1世代の記録に戻す
+        try trust.save(fixture.vaultID, try SharedVault(fixture.file(body)).trustRecord())   // 以下の試験のために、第1世代の記録に戻す
         session.lock()
         session.unlock(String(decoding: pass, as: UTF8.self))
         try await settle()
@@ -229,7 +229,9 @@ extension RoundTrip {
         try VaultCodec.transform(7, forked.file(other), Data(key.recipient.utf8)).write(to: file)
         session.unlock(String(decoding: pass, as: UTF8.self))
         try await settle()
-        require(session.document == nil && session.message == SharedVaultError.conflict(generation: 1).errorDescription, "同じ世代の別の中身を拒む")
+        require(session.document == nil && session.pendingTrust?.reason == SharedVaultError.conflict(generation: 1).errorDescription
+                && session.pendingTrust?.aligned == false, "同じ世代の別の中身は、担当者と照らし合わせ直すまで開かない")
+        session.rejectTrust()
 
         // 名簿にない鍵で開けても、開かない。
         let stray = SharedFixture.body(members: [("A1", "editor", outsider.recipient)])
@@ -239,5 +241,49 @@ extension RoundTrip {
         session.unlock(String(decoding: pass, as: UTF8.self))
         try await settle()
         require(session.document == nil && session.message == SharedVaultError.notMember.errorDescription, "名簿にない鍵では開かない")
+    }
+}
+
+extension RoundTrip {
+    // 次の世代と第1世代を組み立て、検証を通ることと、過去の署名済みの行を変えないことを確かめる。
+    static func checkSharedBuild() throws {
+        let a = P256.Signing.PrivateKey(), b = P256.Signing.PrivateKey()
+        let sign = { (key: P256.Signing.PrivateKey) in { (message: Data) throws -> Data in try key.signature(for: message).rawRepresentation } }
+        let ra = "age1" + String(repeating: "q", count: 58), rb = "age1" + String(repeating: "p", count: 58)
+        let me = SharedMember(id: "0123456789AB4DEF8123456789ABCDEF", name: "架空の担当者", email: "a@example.org", role: "editor", recipient: ra)
+        let first = try SharedVault(try SharedVault.create(member: me, editorKey: a.publicKey.x963Representation, sign: sign(a)))
+        require(first.latest.generation == 1 && first.members == [me] && first.document.entries.isEmpty
+                && first.latest.editors == [SharedEditor(id: me.id, key: a.publicKey.x963Representation.base64EncodedString())], "第1世代を作る")
+        require(String(decoding: first.signedLines, as: UTF8.self).contains("\"previous\":null"), "第1世代の previous は null")
+        let other = try SharedVault(try SharedVault.create(member: me, editorKey: a.publicKey.x963Representation, sign: sign(a)))
+        require(other.vaultID != first.vaultID, "保管庫 ID は作るたびに変わる")
+
+        // 項目を足して第2世代、第3世代を保存する。過去の行はバイト単位で同じで、nonce は毎回変わる。
+        var doc = first.document
+        let row = try doc.add(.login, at: Date(timeIntervalSince1970: 1_800_000_000))
+        try doc.change(row, .init(title: "勉強会のSNS"), at: Date(timeIntervalSince1970: 1_800_000_000))
+        let second = try SharedVault(try first.appending(content: doc.sharedContent(), signer: me.id, sign: sign(a)))
+        require(second.latest.generation == 2 && second.revisions[0] == first.revisions[0] && second.document.entries.map(\.title) == ["勉強会のSNS"],
+                "第2世代を足す")
+        require(second.signedLines.starts(with: first.signedLines) && second.headerLine == first.headerLine, "過去の行を変えない")
+        let third = try SharedVault(try second.appending(content: second.document.sharedContent(), signer: me.id, sign: sign(a)))
+        require(third.latest.generation == 3 && third.latest.digest != second.latest.digest, "中身が同じでも nonce で世代のハッシュが変わる")
+        require(try third.evaluate(second.trustRecord()) == .accept(update: third.trustRecord()), "続きの世代として受け入れる")
+        // 編集者でない鍵で署名すると、検証を通らない。
+        do { _ = try SharedVault(try second.appending(content: Data(), signer: me.id, sign: sign(b))); fatalError("ほかの鍵の署名を受け入れた") }
+        catch SharedVaultError.signature {}
+        _ = rb
+
+        // 記録を開いた履歴に合わせてよいか。A が第2、3世代を自分で署名し、別の履歴の第2世代は捨てる世代に入らない。
+        let key = a.publicKey.x963Representation.base64EncodedString()
+        let record = third.trustRecord(localKey: key)
+        require(record.lastOther == nil && record.firstDigest == first.revisions[0].digest, "自分だけが署名した履歴の記録")
+        let branch = try SharedVault(try first.appending(content: Data(), signer: me.id, sign: sign(a)))
+        require(branch.canAlign(record, localKey: key), "自分の署名だけを捨てるなら合わせられる")
+        require(!branch.canAlign(record, localKey: b.publicKey.x963Representation.base64EncodedString()), "ほかの鍵では合わせられない")
+        require(!other.canAlign(record, localKey: key), "第1世代が違う履歴には合わせられない")
+        var foreign = record
+        foreign.lastOther = .init(generation: 2, digest: second.latest.digest)
+        require(!branch.canAlign(foreign, localKey: key), "ほかの人の署名を捨てるなら合わせられない")
     }
 }

@@ -6,21 +6,27 @@ import SwiftUI
 @MainActor
 final class SharedKeysModel: ObservableObject {
     @Published private(set) var keys: [SharedKey] = []
+    /// 署名用の公開鍵だけを残す。読み込みに失敗した鍵には、作成ボタンの代わりに理由を表示する。
+    @Published private(set) var signingKeys: [SharedKey: Result<Data, Error>] = [:]
     @Published private(set) var busy = false
     @Published var message: String?
     /// 公開鍵と一緒に渡す名札。秘密ではないので、この Mac に覚えておく。
     @Published var name: String { didSet { UserDefaults.standard.set(name, forKey: Self.nameKey) } }
     @Published var email: String { didSet { UserDefaults.standard.set(email, forKey: Self.emailKey) } }
     @Published var creating = false
-    /// 読み込むファイルか、控えの書き出し先を選んだあと、パスフレーズを入力してもらうあいだ。
-    @Published var importing: PassphrasePrompt?
+    /// パスフレーズの入力が必要な操作を保持する。
+    @Published var passphrasePrompt: PassphrasePrompt?
 
     private static let nameKey = "SharedMemberName", emailKey = "SharedMemberEmail"
     private let store: SharedKeyStore
+    private let signing: SharedSigningStore
+    let signingAvailable: Bool
     weak var window: NSWindow?
 
-    init(store: SharedKeyStore = SharedKeyStore()) {
+    init(store: SharedKeyStore, signing: SharedSigningStore) {
         self.store = store
+        self.signing = signing
+        signingAvailable = signing.available()
         name = UserDefaults.standard.string(forKey: Self.nameKey) ?? ""
         email = UserDefaults.standard.string(forKey: Self.emailKey) ?? ""
         refresh()
@@ -31,12 +37,19 @@ final class SharedKeysModel: ObservableObject {
             keys = []
             message = error.localizedDescription
         }
+        var results: [SharedKey: Result<Data, Error>] = [:]
+        for key in keys {
+            do {
+                if let signer = try signing.load(key) { results[key] = .success(signer.publicKey) }
+            } catch { results[key] = .failure(error) }
+        }
+        signingKeys = results
     }
 
     /// 自動ロックと手動のロックで、入力中のパスフレーズを捨てる。開いているファイルのパネルも閉じる。
     func cancelInput() {
         creating = false
-        importing = nil
+        passphrasePrompt = nil
         guard let sheet = window?.attachedSheet else { return }
         if let panel = sheet as? NSSavePanel { panel.cancel(nil) } else { window?.endSheet(sheet, returnCode: .cancel) }
     }
@@ -59,14 +72,14 @@ final class SharedKeysModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
-            self?.importing = PassphrasePrompt(action: .importFile(url))
+            self?.passphrasePrompt = PassphrasePrompt(action: .importFile(url))
         }
     }
 
-    /// パスフレーズの入力を受けて、読み込みか控えの書き出しを行う。
+    /// パスフレーズを使う操作は、入力が済んでから実行する。
     func submit(_ password: String) {
-        guard !busy, let prompt = importing, !password.isEmpty else { return }
-        importing = nil
+        guard !busy, let prompt = passphrasePrompt, !password.isEmpty else { return }
+        passphrasePrompt = nil
         let secret = Data(password.utf8)
         switch prompt.action {
         case .importFile(let url):
@@ -78,6 +91,12 @@ final class SharedKeysModel: ObservableObject {
             run { store in
                 try store.exportCopy(of: key, to: target, passphrase: secret)
                 return "控えを書き出しました。パスフレーズで開けることも確かめました。"
+            }
+        case .createSigningKey(let key):
+            run { [signing] store in
+                _ = try store.identity(of: key, passphrase: secret)
+                _ = try signing.create(key)
+                return "署名用の鍵を作りました。この鍵を使えるのは、この Mac だけです。"
             }
         }
     }
@@ -91,15 +110,17 @@ final class SharedKeysModel: ObservableObject {
         panel.nameFieldStringValue = "Kagitaba の鍵 \(key.fingerprint.prefix(8)).age"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let target = panel.url else { return }
-            self?.importing = PassphrasePrompt(action: .export(key, target))
+            self?.passphrasePrompt = PassphrasePrompt(action: .export(key, target))
         }
     }
 
-    func copyMember(_ key: SharedKey) {
+    func copyMember(_ key: SharedKey, signingKey: Data? = nil) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(key.memberString(name: name, email: email), forType: .string)
-        message = "公開鍵をコピーしました。担当者に送り、指紋を対面か通話で伝えてください。"
+        pasteboard.setString(key.memberString(name: name, email: email, signingKey: signingKey), forType: .string)
+        message = signingKey == nil
+            ? "公開鍵をコピーしました。担当者に送り、指紋を対面か通話で伝えてください。"
+            : "編集者用の文字列をコピーしました。担当者に送り、復号用と署名用の両方の指紋を対面か通話で伝えてください。"
     }
 
     private nonisolated static func synced(_ synced: Bool, _ done: String) -> String {
@@ -122,31 +143,60 @@ final class SharedKeysModel: ObservableObject {
 struct SharedKeysView: View {
     @ObservedObject var model: SharedKeysModel
 
+    private func keyRow(_ key: SharedKey) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("復号用の指紋 " + key.displayFingerprint).font(.callout.monospaced()).textSelection(.enabled)
+            Text(key.recipient).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            HStack {
+                Button("公開鍵をコピー") { model.copyMember(key) }.disabled(model.name.isEmpty)
+                Button("控えを書き出す…") { model.exportCopy(key) }
+            }
+            Divider()
+            switch model.signingKeys[key] {
+            case .success(let publicKey):
+                Text("署名用の指紋 " + SharedSigner.displayFingerprint(publicKey))
+                    .font(.callout.monospaced()).textSelection(.enabled)
+                Button("編集者として参加するための文字列をコピー") {
+                    model.copyMember(key, signingKey: publicKey)
+                }
+                .disabled(model.name.isEmpty)
+            case .failure(let error):
+                Text(error.localizedDescription).font(.callout)
+            case nil:
+                Button("署名用の鍵を作る…") {
+                    model.passphrasePrompt = PassphrasePrompt(action: .createSigningKey(key))
+                }
+                .disabled(!model.signingAvailable)
+                if !model.signingAvailable {
+                    Text(SharedSigningError.unavailable.localizedDescription).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .disabled(model.busy)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("共有保管庫を開くための、自分の鍵です。鍵はこの Mac の中に、パスフレーズで暗号化して置かれます。")
+            Text("共有保管庫を開くための復号用の鍵は、パスフレーズで暗号化されます。編集者は、この Mac で署名用の鍵も作ってください。")
                 .fixedSize(horizontal: false, vertical: true)
             if model.keys.isEmpty {
                 Text("鍵はまだありません。").foregroundStyle(.secondary)
-            }
-            ForEach(model.keys) { key in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("指紋 " + key.displayFingerprint).font(.callout.monospaced()).textSelection(.enabled)
-                    Text(key.recipient).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                    HStack {
-                        Button("公開鍵をコピー") { model.copyMember(key) }.disabled(model.name.isEmpty)
-                        Button("控えを書き出す…") { model.exportCopy(key) }
-                    }
+            } else if model.keys.count == 1, let key = model.keys.first {
+                keyRow(key)
+            } else {
+                ScrollView {
+                    VStack { ForEach(model.keys) { key in keyRow(key) } }
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .frame(height: 320)
             }
             Form {
                 TextField("名前", text: $model.name)
                 TextField("メールアドレス", text: $model.email)
             }
-            Text("「公開鍵をコピー」は、名前、メールアドレス、公開鍵を1行にしてコピーします。")
+            Text("閲覧者として参加するには「公開鍵をコピー」を押してください。名前、メールアドレス、復号用の公開鍵がコピーされます。編集者用の文字列には署名用の公開鍵も含まれます。")
                 .font(.callout).foregroundStyle(.secondary)
             if let message = model.message {
                 Text(message).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -160,9 +210,9 @@ struct SharedKeysView: View {
             .disabled(model.busy)
         }
         .textFieldStyle(.roundedBorder)
-        .padding(24).frame(width: 520)
+        .padding(24).frame(width: 660)
         .sheet(isPresented: $model.creating) { CreateKeyView(model: model) }
-        .sheet(item: $model.importing) { prompt in PassphrasePromptView(model: model, prompt: prompt) }
+        .sheet(item: $model.passphrasePrompt) { prompt in PassphrasePromptView(model: model, prompt: prompt) }
     }
 }
 
@@ -206,12 +256,16 @@ private struct PassphrasePromptView: View {
                 Text("鍵の控えを書き出す").font(.headline)
                 Text("鍵のパスフレーズを入力してください。控えをこのパスフレーズで開けることを確かめてから書き出します。")
                     .fixedSize(horizontal: false, vertical: true)
+            case .createSigningKey(let key):
+                Text("署名用の鍵を作る").font(.headline)
+                Text("指紋が \(key.fingerprint.prefix(8)) で始まる復号用の鍵のパスフレーズを入力してください。署名用の鍵を使えるのは、この Mac だけです。復号用の鍵の控えには含まれません。")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             SecureField("鍵のパスフレーズ", text: $password)
             HStack {
                 Spacer()
-                Button("キャンセル") { model.importing = nil }.keyboardShortcut(.cancelAction)
-                Button(prompt.isExport ? "書き出す" : "読み込む") { model.submit(password) }
+                Button("キャンセル") { model.passphrasePrompt = nil }.keyboardShortcut(.cancelAction)
+                Button(prompt.buttonTitle) { model.submit(password) }
                     .keyboardShortcut(.defaultAction).disabled(password.isEmpty)
             }
         }
@@ -226,8 +280,15 @@ struct PassphrasePrompt: Identifiable {
     enum Action {
         case importFile(URL)
         case export(SharedKey, URL)
+        case createSigningKey(SharedKey)
     }
     let id = UUID()
     let action: Action
-    var isExport: Bool { if case .export = action { return true } else { return false } }
+    var buttonTitle: String {
+        switch action {
+        case .importFile: return "読み込む"
+        case .export: return "書き出す"
+        case .createSigningKey: return "作る"
+        }
+    }
 }

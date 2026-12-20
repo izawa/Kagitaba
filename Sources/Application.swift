@@ -4,7 +4,9 @@ import SwiftUI
 
 @MainActor
 final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    let session = VaultSession(enrollments: .keychain, references: ReferenceLog(defaults: .standard), sharedTrust: .keychain)
+    let session = VaultSession(enrollments: .keychain, references: ReferenceLog(defaults: .standard), sharedTrust: .keychain,
+                               sharedSigning: .secureEnclave(root: SharedKeyStore().root),
+                               reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
     var window: NSWindow!
     private var pending: URL?
     /// Kagitaba を操作しないまま、この時間が過ぎたら自動ロックする。
@@ -77,6 +79,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         file.addItem(shared)
         command("自分の鍵を管理…", #selector(showSharedKeys), "", in: shared.submenu!)
         command("メンバーを確認…", #selector(showMembers), "", in: shared.submenu!)
+        command("共有保管庫を作る…", #selector(createSharedVault), "", in: shared.submenu!)
+        command("作業控えを書き出す…", #selector(saveWorkingCopy), "", in: shared.submenu!)
         // 「項目を追加」は種類を選ぶ下位メニュー。⌘N はログイン。
         let add = NSMenuItem(title: "項目を追加", action: nil, keyEquivalent: "")
         add.submenu = NSMenu(title: "項目を追加")
@@ -115,7 +119,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Kagitaba"
         sharedWatch = session.$shared.sink { [weak self] shared in
-            self?.window?.subtitle = shared.map { "共有・閲覧のみ・第\($0.generation)世代" } ?? ""
+            self?.window?.subtitle = shared.map { "共有・\($0.editable ? "編集可能" : "閲覧のみ")・第\($0.generation)世代" } ?? ""
         }
         window.contentView = view
         window.minSize = NSSize(width: 690, height: 445)
@@ -332,6 +336,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.state = browserLink.running ? .on : .off
             return !session.sheetOpen
         }
+        if item.action == #selector(createSharedVault) { return session.canCreateShared }
+        if item.action == #selector(saveWorkingCopy) { return session.canSaveWorkingCopy }
         if item.action == #selector(showMembers) { return session.shared != nil && !session.screenLocked && !session.sheetOpen }
         if item.action == #selector(lock), session.canCancelUnlock { return true }   // 照合中・復号中の解錠を取り消す
         if item.action == #selector(toggleAutoOpen) {
@@ -373,7 +379,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(choose): return !session.verifyingBiometrics
         case #selector(clearReferences): return true
         case #selector(createVault): return session.canCreateVault
-        case #selector(addItem(_:)), #selector(saveCopy): return session.document != nil && session.canModify
+        case #selector(addItem(_:)): return session.document != nil && session.canModify
+        case #selector(saveCopy): return session.document != nil && session.isPersonal
         case #selector(save): return session.canModify && session.dirty
         default: return session.document != nil
         }
@@ -456,10 +463,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     /// 「メンバーを確認…」。開いている共有用の保管庫の名簿を出す。
     @objc func showMembers() { session.showingMembers = true }
+    /// 「共有保管庫を作る…」。鍵と名前を選ぶシートを出す。
+    @objc func createSharedVault() { session.beginCreateShared() }
+    /// 「作業控えを書き出す…」。保存できなかった共有保管庫の編集を、この Mac に残す。
+    @objc func saveWorkingCopy() { session.saveWorkingCopy() }
     /// 「自分の鍵を管理…」。共有保管庫を開く鍵を扱う。保管庫を開いていなくても使える。
     @objc func showSharedKeys() {
         if sharedKeysWindow == nil {
-            let model = SharedKeysModel()
+            let store = SharedKeyStore()
+            let model = SharedKeysModel(store: store, signing: .secureEnclave(root: store.root))
             let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "自分の鍵を管理"
             window.isRestorable = false

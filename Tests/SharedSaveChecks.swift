@@ -1,0 +1,256 @@
+import Foundation
+import CryptoKit
+import os
+
+extension RoundTrip {
+    /// 鍵の作り方を知っている署名用の鍵の置き場所。署名用の鍵は、決まった P-256 の鍵にする。
+    static func knownSigning(_ secret: P256.Signing.PrivateKey) -> SharedSigningStore {
+        let signer = SharedSigner(publicKey: secret.publicKey.x963Representation) { try secret.signature(for: $0).rawRepresentation }
+        let stored = OSAllocatedUnfairLock<[SharedKey: SharedSigner]>(initialState: [:])
+        return SharedSigningStore(available: { true }, load: { key in stored.withLock { $0[key] } }, create: { key in
+            stored.withLock { $0[key] = signer }
+            return signer
+        })
+    }
+
+    // 編集者が共有用の保管庫を開いて保存し、閲覧者が新しい世代を開く。保存の競合、作業控え、記録を合わせる操作も確かめる。
+    @MainActor
+    static func checkSharedSave(in root: URL) async throws {
+        let pass = "鍵を守る架空の合言葉"
+        let editorKeys = SharedKeyStore(root: root.appendingPathComponent("編集者の Mac", isDirectory: true))
+        let viewerKeys = SharedKeyStore(root: root.appendingPathComponent("閲覧者の Mac", isDirectory: true))
+        let ka = try editorKeys.create(passphrase: Data(pass.utf8)).0
+        let kc = try viewerKeys.create(passphrase: Data(pass.utf8)).0
+        let secret = P256.Signing.PrivateKey()
+        let signing = knownSigning(secret)
+        _ = try signing.create(ka)
+        let sign = { (message: Data) throws -> Data in try secret.signature(for: message).rawRepresentation }
+
+        // 第1世代: A が編集者、C が閲覧者。
+        let members = [SharedMember(id: "A1", name: "架空の担当者", email: "a@example.org", role: "editor", recipient: ka.recipient),
+                       SharedMember(id: "C1", name: "架空の閲覧者", email: "c@example.org", role: "viewer", recipient: kc.recipient)]
+        var fixture = SharedFixture()
+        let body = SharedFixture.body(members: members.map { ($0.id, $0.role, $0.recipient) })
+        try fixture.append(signer: "A1", key: secret, editors: [SharedFixture.editor("A1", secret)], body: body)
+        let folder = root.appendingPathComponent("共有フォルダ", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let file = folder.appendingPathComponent("勉強会.age")
+        let everyone = Data("\(ka.recipient)\n\(kc.recipient)".utf8)
+        try VaultCodec.transform(7, fixture.file(body), everyone).write(to: file)
+
+        let trustA = SharedTrustStore.memory()
+        let a = VaultSession(sharedKeys: editorKeys, sharedTrust: trustA, sharedSigning: signing)
+        func settle(_ session: VaultSession) async throws { while session.busy { try await Task.sleep(for: .milliseconds(20)) } }
+        a.selectFile(file)
+        a.unlock(pass)
+        try await settle(a)
+        a.acceptTrust()
+        require(a.canModify && !a.isPersonal && !a.canModifyFromBrowser && a.shared?.editable == true, "編集者として開く")
+        require(a.message == SharedVaultError.soleEditor.errorDescription, "編集者が1人なら警告する")
+        a.message = nil
+
+        // 項目を足して保存する。共有フォルダには保管庫のほかに何も作らない。
+        a.startEdit(new: .login)
+        a.draft?.title = "勉強会のSNS"
+        try a.apply(a.draft!)
+        a.save(asCopy: true)
+        require(!a.busy && a.dirty, "共有用では別名で保存しない")
+        a.save(asCopy: false)
+        try await settle(a)
+        require(!a.dirty && a.shared?.generation == 2 && a.message == nil, "第2世代を保存する: \(a.message ?? "")")
+        require(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["勉強会.age"], "共有フォルダに保管庫だけを置く")
+        let storage = SharedVaultStorage(root: editorKeys.root, vaultID: fixture.vaultID)
+        require(try FileManager.default.contentsOfDirectory(atPath: storage.backups.path).filter { $0.hasSuffix(".age") }.count == 1,
+                "前の世代をこの Mac のバックアップに残す")
+        require(try trustA.load(fixture.vaultID)?.generation == 2, "記録を第2世代に進める")
+
+        // 閲覧者は、新しい世代を閲覧のみで開ける。
+        let trustC = SharedTrustStore.memory()
+        let c = VaultSession(sharedKeys: viewerKeys, sharedTrust: trustC, sharedSigning: .memory())
+        c.selectFile(file)
+        c.unlock(pass)
+        try await settle(c)
+        c.acceptTrust()
+        require(!c.canModify && c.shared?.generation == 2 && c.document?.entries.map(\.title) == ["勉強会のSNS"], "閲覧者が新しい世代を開く")
+
+        // 署名用の鍵のない Mac では、編集者の鍵でも閲覧のみで開く。
+        let moved = VaultSession(sharedKeys: editorKeys, sharedTrust: .memory(), sharedSigning: .memory())
+        moved.selectFile(file)
+        moved.unlock(pass)
+        try await settle(moved)
+        moved.acceptTrust()
+        require(!moved.canModify && moved.shared?.editable == false, "署名用の鍵がなければ閲覧のみ")
+
+        // バックアップのフォルダにある世代は、編集者の鍵でも閲覧のみで開く。直接そこへ保存もしない。
+        let backupFile = storage.backups.appendingPathComponent(try FileManager.default.contentsOfDirectory(atPath: storage.backups.path)
+            .first { $0.hasSuffix(".age") }!)
+        let inBackups = VaultSession(sharedKeys: editorKeys, sharedTrust: .memory(), sharedSigning: signing)
+        inBackups.selectFile(backupFile)
+        inBackups.unlock(pass)
+        try await settle(inBackups)
+        inBackups.acceptTrust()
+        require(inBackups.shared?.generation == 1 && !inBackups.canModify, "バックアップは閲覧のみで開く")
+        do {
+            try VaultFile.writeShared(Data("x".utf8), to: backupFile, expected: SHA256.hash(data: try VaultFile.read(backupFile)), storage: storage,
+                                      check: {}, commit: { _ in })
+            fatalError("バックアップのフォルダに保存した")
+        } catch VaultError.write {}
+
+        // 編集を残したまま自動ロックし、鍵のパスフレーズで戻る。
+        a.setDeleted(true)
+        require(a.dirty, "編集する")
+        a.requestAutoLock()
+        require(a.screenLocked, "編集を残して画面だけをロックする")
+        a.resume("誤り")
+        require(a.screenLocked, "誤ったパスフレーズでは戻らない")
+        a.resume(pass)
+        require(!a.screenLocked && a.dirty, "鍵のパスフレーズで戻る")
+
+        // 編集中に、別の保存で本体が置き換わった。上書きせずに止め、作業控えを書き出せる。
+        let replaced = try VaultFile.read(file)
+        let other = try VaultCodec.transform(7, try VaultCodec.transform(8, replaced, kc.identityForTest(viewerKeys, pass)), everyone)
+        try other.write(to: file)
+        a.save(asCopy: false)
+        try await settle(a)
+        let untouched = try VaultFile.read(file) == other
+        require(a.dirty && a.message == SharedVaultError.staleRecord.errorDescription && untouched, "保存の競合で止める")
+        a.message = nil
+        a.saveWorkingCopy()
+        try await settle(a)
+        let copies = try FileManager.default.contentsOfDirectory(atPath: storage.directory.path).filter { $0.hasPrefix("作業控え-") }
+        require(copies.count == 1, "作業控えを書き出す")
+        let copy = try VaultDocument(VaultCodec.transform(1, VaultFile.read(storage.directory.appendingPathComponent(copies[0])), Data(pass.utf8)))
+        require(copy.entries.first?.deleted == true, "作業控えに未保存の編集が入る")
+
+        // 開き直して保存し、第3世代を記録する。
+        a.lock()
+        a.unlock(pass)
+        try await settle(a)
+        require(a.shared?.generation == 2 && a.pendingTrust == nil, "同じ世代は確かめずに開く")
+        a.setDeleted(true)
+        a.save(asCopy: false)
+        try await settle(a)
+        require(a.shared?.generation == 3, "第3世代を保存する: \(a.message ?? "")")
+        c.lock()
+        c.unlock(pass)
+        try await settle(c)
+        require(c.shared?.generation == 3, "閲覧者が第3世代を受け入れる")
+
+        // 作成のシートを出したまま自動ロックすると、シートを閉じ、あとから作成の要求が来ても作らない。
+        let creator = VaultSession(sharedKeys: editorKeys, sharedTrust: .memory(), sharedSigning: signing)
+        creator.beginCreateShared()
+        require(creator.creatingShared && creator.keysForCreatingShared() == [ka], "署名用の鍵のある鍵だけを選べる")
+        creator.requestAutoLock()
+        require(!creator.creatingShared, "自動ロックで作成のシートを閉じる")
+        creator.createSharedVault(key: ka, passphrase: pass, name: "架空", email: "a@example.org")
+        require(creator.url == nil && !creator.busy, "ロックのあとの作成の要求は受け付けない")
+
+        // 第2世代から分かれた、自分の署名だけの別の履歴に置き換わった。記録を合わせて開ける。
+        let second = try SharedVault(try VaultCodec.transform(8, other, editorKeys.identity(of: ka, passphrase: Data(pass.utf8))))
+        let branch = try second.appending(content: second.document.sharedContent(), signer: "A1", sign: sign)
+        try VaultCodec.transform(7, branch, everyone).write(to: file)
+        a.lock()
+        a.unlock(pass)
+        try await settle(a)
+        require(a.document == nil && a.pendingTrust?.aligned == true && a.pendingTrust?.reason == SharedVaultError.conflict(generation: 3).errorDescription,
+                "自分の署名だけを捨てる競合は、記録を合わせられる")
+        a.acceptTrust()
+        let alignedRecord = try trustA.load(fixture.vaultID)?.digest == SharedVault(branch).latest.digest
+        require(a.shared?.generation == 3 && alignedRecord, "記録を合わせて開く")
+
+        // 閲覧者の Mac では、同じ食い違いを担当者との照らし合わせで解く。
+        c.lock()
+        c.unlock(pass)
+        try await settle(c)
+        require(c.document == nil && c.pendingTrust?.aligned == false && c.pendingTrust?.reason != nil, "閲覧者は照らし合わせ直す")
+        require(c.pendingTrust?.comparison == "開いたファイル: 第3世代（署名: 架空のA1）\nこの Mac の記録: 第3世代（署名: 架空のA1）",
+                "記録とファイルの世代と署名者を並べる: \(c.pendingTrust?.comparison ?? "")")
+        // シートを出しているあいだに記録が変わったときは、開かずに止める。
+        let before = try trustC.load(fixture.vaultID)!
+        var moved3 = before
+        moved3.generation += 1
+        try trustC.save(fixture.vaultID, moved3)
+        c.acceptTrust()
+        let kept = try trustC.load(fixture.vaultID) == moved3
+        require(c.document == nil && c.message == SharedVaultError.recordChanged.errorDescription && kept,
+                "照らし合わせのあいだに変わった記録は上書きしない")
+        try trustC.save(fixture.vaultID, before)
+        c.message = nil
+        c.unlock(pass)
+        try await settle(c)
+        c.acceptTrust()
+        let replacedRecord = try trustC.load(fixture.vaultID)
+        let branchDigest = try SharedVault(branch).latest.digest
+        require(c.shared?.generation == 3 && replacedRecord?.digest == branchDigest && replacedRecord?.localKey == nil,
+                "照らし合わせ直すと、記録を開いた世代に置き換える")
+        c.lock()
+        c.unlock(pass)
+        try await settle(c)
+        require(c.pendingTrust == nil && c.shared?.generation == 3, "置き換えた記録の続きとして開く")
+    }
+}
+
+extension RoundTrip {
+    /// 記録を合わせてよいかの判定。捨てる世代に自分以外の署名があるとき、第1世代が違うとき、署名用の鍵が違うときは合わせない。
+    static func checkSharedAlign() throws {
+        let a = P256.Signing.PrivateKey(), b = P256.Signing.PrivateKey()
+        let ka = a.publicKey.x963Representation.base64EncodedString(), kb = b.publicKey.x963Representation.base64EncodedString()
+        let ra = "age1" + String(repeating: "q", count: 58), rb = "age1" + String(repeating: "p", count: 58)
+        let editors = [SharedFixture.editor("A1", a), SharedFixture.editor("B1", b)]
+        let body = SharedFixture.body(members: [("A1", "editor", ra), ("B1", "editor", rb)])
+        func item(_ n: Int) -> String {
+            #"{"kind":"item","status":"recovered","id":"0123456789AB4DEF8123456789ABCDE\#(n)","vault_title":"架空\#(n)","vault_category":"webforms.WebForm","details":{}}"#
+        }
+        func vault(_ f: SharedFixture, _ body: Data) throws -> SharedVault { try SharedVault(f.file(body)) }
+
+        // 第1世代は B、第2世代以降は A。記録は第3世代で、自分の署名でない最後の世代は第1世代。
+        var base = SharedFixture()
+        try base.append(signer: "B1", key: b, editors: editors, body: body)
+        var mine = base
+        try mine.append(signer: "A1", key: a, editors: editors, body: body)
+        try mine.append(signer: "A1", key: a, editors: editors, body: body)
+        let record = try vault(mine, body).trustRecord(localKey: ka)
+        require(record.lastOther?.generation == 1 && record.firstDigest == base.digests[0], "自分の署名でない最後の世代を記録する")
+        var fork = base
+        let forkBody = SharedFixture.body(members: [("A1", "editor", ra), ("B1", "editor", rb)], items: [item(1)])
+        try fork.append(signer: "A1", key: a, editors: editors, body: forkBody)
+        require(try vault(fork, forkBody).canAlign(record, localKey: ka), "自分の署名だけを捨てるなら合わせる")
+        require(!(try vault(fork, forkBody).canAlign(record, localKey: kb)), "記録したときと別の署名用の鍵では合わせない")
+
+        // 第2世代が B の記録から、A の第2世代に分かれたファイルには合わせない（B の第2世代を捨てる）。
+        var withOther = base
+        try withOther.append(signer: "B1", key: b, editors: editors, body: body)
+        try withOther.append(signer: "A1", key: a, editors: editors, body: body)
+        let otherRecord = try vault(withOther, body).trustRecord(localKey: ka)
+        require(otherRecord.lastOther?.generation == 2, "ほかの編集者の第2世代を記録する")
+        require(!(try vault(fork, forkBody).canAlign(otherRecord, localKey: ka)), "ほかの編集者の世代を捨てるときは合わせない")
+
+        // すべて自分の署名でも、第1世代が違うファイル（同じ保管庫 ID の無関係な履歴）には合わせない。
+        var own = SharedFixture()
+        try own.append(signer: "A1", key: a, editors: editors, body: body)
+        try own.append(signer: "A1", key: a, editors: editors, body: body)
+        let ownRecord = try vault(own, body).trustRecord(localKey: ka)
+        require(ownRecord.lastOther == nil, "すべて自分の署名なら、自分の署名でない世代はない")
+        var unrelated = SharedFixture()
+        let unrelatedBody = SharedFixture.body(members: [("A1", "editor", ra), ("B1", "editor", rb)], items: [item(2)])
+        try unrelated.append(signer: "A1", key: a, editors: editors, body: unrelatedBody)
+        require(!(try vault(unrelated, unrelatedBody).canAlign(ownRecord, localKey: ka)), "第1世代が違う履歴には合わせない")
+        var sameStart = own
+        sameStart.history.removeLast(2)
+        sameStart.digests.removeLast()
+        require(try vault(sameStart, body).canAlign(ownRecord, localKey: ka), "同じ第1世代から自分の世代だけを捨てるなら合わせる")
+
+        // 第2段階までの記録（署名用の鍵を記録していない）には合わせない。
+        let old = SharedTrustRecord(generation: record.generation, digest: record.digest, editors: record.editors)
+        require(!(try vault(fork, forkBody).canAlign(old, localKey: ka)), "署名用の鍵のない記録には合わせない")
+        var broken = record
+        broken.lastOther = .init(generation: 0, digest: record.digest)
+        require(!(try vault(fork, forkBody).canAlign(broken, localKey: ka)), "壊れた記録（第0世代）には合わせない")
+        print("共有保管庫の記録を合わせてよいかの判定を確認しました。")
+    }
+}
+
+extension SharedKey {
+    /// 試験で、閲覧者の鍵で復号するための秘密鍵。
+    func identityForTest(_ store: SharedKeyStore, _ pass: String) throws -> Data { try store.identity(of: self, passphrase: Data(pass.utf8)) }
+}

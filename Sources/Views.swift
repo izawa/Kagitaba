@@ -40,7 +40,7 @@ struct VaultView: View {
                         Label(session.url?.lastPathComponent ?? "保管庫", systemImage: "lock.doc").foregroundStyle(.secondary)
                         Text("未保存の編集を保ったまま画面をロックしました。パスフレーズを入力すると続きから編集できます。")
                             .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(width: 340)
-                        SecureField("アーカイブ用のパスフレーズ", text: passwordInput)
+                        SecureField(session.isPersonal ? "アーカイブ用のパスフレーズ" : "鍵のパスフレーズ", text: passwordInput)
                             .textFieldStyle(.roundedBorder).frame(width: 300).onSubmit { resume() }
                             .disabled(session.verifyingBiometrics)
                         Button("ロックを解除", action: resume).buttonStyle(.borderedProminent)
@@ -95,6 +95,9 @@ struct VaultView: View {
         }
         .sheet(isPresented: Binding(get: { session.pendingTrust != nil }, set: { if !$0 { session.rejectTrust() } })) {
             TrustView(session: session)
+        }
+        .sheet(isPresented: Binding(get: { session.creatingShared && !session.screenLocked }, set: { if !$0 { session.cancelCreateShared() } })) {
+            CreateSharedView(session: session)
         }
         .sheet(isPresented: Binding(get: { session.showingMembers && session.shared != nil && !session.screenLocked },
                                     set: { if !$0 { session.showingMembers = false } })) {
@@ -231,7 +234,7 @@ private struct PassphraseChangeView: View {
                 Spacer()
                 Button("キャンセル") { session.cancelPassphraseChange() }.keyboardShortcut(.cancelAction)
                 Button("変更して保存") { session.changePassphrase(password, confirmation: confirmation, removeBackups: removeBackups) }
-                    .keyboardShortcut(.defaultAction).disabled(!session.canModify || problem != nil)
+                    .keyboardShortcut(.defaultAction).disabled(!session.isPersonal || problem != nil)
             }
         }
         .textFieldStyle(.roundedBorder)
@@ -280,23 +283,93 @@ private struct TrustView: View {
     @ObservedObject var session: VaultSession
 
     var body: some View {
+        let pending = session.pendingTrust
         VStack(alignment: .leading, spacing: 14) {
-            Text("共有保管庫を初めて開きます").font(.headline)
-            Text("この Mac では、この共有保管庫を初めて開きます。担当者の Kagitaba の「メンバーを確認…」に出る確認用の文字列と、次の文字列が一致することを、対面か通話で確かめてください。メールやチャットで受け取った文字列とは比べないでください。")
-                .fixedSize(horizontal: false, vertical: true)
-            Text(session.pendingTrust?.confirmation ?? "")
-                .font(.body.monospaced()).textSelection(.enabled)
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            Text("一致したら、この Mac にこの世代を記録して開きます。以後は、この世代の続きだけを開きます。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("一致しない・やめる") { session.rejectTrust() }.keyboardShortcut(.cancelAction)
-                Button("一致した") { session.acceptTrust() }
+            if let reason = pending?.reason {
+                Text("この Mac の記録と食い違います").font(.headline)
+                Text(reason).fixedSize(horizontal: false, vertical: true)
+                if let comparison = pending?.comparison {
+                    Text(comparison).font(.callout.monospacedDigit()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("共有保管庫を初めて開きます").font(.headline)
+            }
+            if pending?.aligned == true {
+                Text("この Mac の記録にあって、このファイルにない世代は、すべてあなたの署名です。記録をこのファイルに合わせると開けます。合わせた記録にない世代の変更は、このファイルには入っていないので、必要なら入れ直してください。")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("やめる") { session.rejectTrust() }.keyboardShortcut(.cancelAction)
+                    Button("記録を合わせて開く") { session.acceptTrust() }
+                }
+            } else {
+                Text((pending?.reason == nil ? "この Mac では、この共有保管庫を初めて開きます。" : "担当者が今の保管庫だと確かめた場合だけ、記録を置き換えて開けます。")
+                     + "担当者の Kagitaba の「メンバーを確認…」に出る確認用の文字列と、次の文字列が一致することを、対面か通話で確かめてください。メールやチャットで受け取った文字列とは比べないでください。")
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(pending?.confirmation ?? "")
+                    .font(.body.monospaced()).textSelection(.enabled)
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                Text("一致したら、この Mac にこの世代を記録して開きます。以後は、この世代の続きだけを開きます。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("一致しない・やめる") { session.rejectTrust() }.keyboardShortcut(.cancelAction)
+                    Button("一致した") { session.acceptTrust() }
+                }
             }
         }
         .padding(24).frame(width: 480)
+    }
+}
+
+/// 「共有保管庫を作る…」。署名用の鍵のある自分の鍵を選び、名簿に載せる名前と鍵のパスフレーズを入力する。
+private struct CreateSharedView: View {
+    @ObservedObject var session: VaultSession
+    @State private var keys: [SharedKey] = []
+    @State private var selected: SharedKey?
+    @State private var name = UserDefaults.standard.string(forKey: "SharedMemberName") ?? ""
+    @State private var email = UserDefaults.standard.string(forKey: "SharedMemberEmail") ?? ""
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("共有保管庫を作る").font(.headline)
+            Text("あなた1人が編集者の、空の共有保管庫を作ります。ほかのメンバーは、あとで名簿に足します。")
+                .fixedSize(horizontal: false, vertical: true)
+            if keys.isEmpty {
+                Text("署名用の鍵のある鍵がありません。「ファイル」→「共有保管庫」→「自分の鍵を管理…」で、鍵と署名用の鍵を作ってください。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Form {
+                    Picker("鍵", selection: $selected) {
+                        ForEach(keys) { key in Text("指紋 " + key.displayFingerprint.prefix(17)).tag(Optional(key)) }
+                    }
+                    TextField("名前", text: $name)
+                    TextField("メールアドレス", text: $email)
+                    SecureField("鍵のパスフレーズ", text: $password)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("キャンセル") { session.cancelCreateShared() }.keyboardShortcut(.cancelAction)
+                Button("保存先を選んで作る…") {
+                    guard let selected else { return }
+                    UserDefaults.standard.set(name, forKey: "SharedMemberName")
+                    UserDefaults.standard.set(email, forKey: "SharedMemberEmail")
+                    let secret = password
+                    password = ""
+                    // シートを閉じてから保存先のパネルを出す。
+                    DispatchQueue.main.async { session.createSharedVault(key: selected, passphrase: secret, name: name, email: email) }
+                    session.cancelCreateShared()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(selected == nil || name.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .padding(24).frame(width: 480)
+        .onAppear { keys = session.keysForCreatingShared(); selected = keys.first }
     }
 }
 
