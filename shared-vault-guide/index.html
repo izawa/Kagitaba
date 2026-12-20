@@ -54,6 +54,11 @@
   ol.steps > li:first-child { border-top: 0; }
   ol.steps > li::before { content: counter(step); font-weight: 700; color: var(--slate); font-variant-numeric: tabular-nums; text-align: right; padding-top: .05rem; }
   ol.steps p { margin: 0; }
+  ol.steps > li > div { grid-column: 3; min-width: 0; }
+  code { overflow-wrap: anywhere; }
+  pre { margin: .45rem 0; padding: .5rem .7rem; background: var(--paper); border-radius: 4px;
+        white-space: pre-wrap; font-size: .9em; line-height: 1.5; }
+  #environment th { white-space: normal; }
   .tag { display: inline-block; font-size: .76rem; font-weight: 700; line-height: 1.5; padding: .12rem .5rem; border-radius: 4px;
          text-align: center; white-space: nowrap; margin-top: .15rem; }
   .op { background: var(--brass-soft); color: #6b5218; border: 1px solid #e2cf9f; }
@@ -74,7 +79,7 @@
     header { grid-template-columns: 1fr; }
     ol.steps > li { grid-template-columns: 1.4rem 1fr; }
     ol.steps > li .tag { grid-column: 2; justify-self: start; }
-    ol.steps > li p { grid-column: 2; }
+    ol.steps > li p, ol.steps > li > div { grid-column: 2; }
   }
   @media print {
     @page { size: A3 landscape; margin: 10mm; }
@@ -83,6 +88,8 @@
     nav { display: none; }
     main { columns: 3; column-gap: 6mm; }
     section { border-color: #bbb; margin-bottom: 5mm; padding: 4mm 5mm; }
+    #join-age { display: block; break-inside: auto; }
+    #join-age li, pre { break-inside: avoid; }
     .rules { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .tag, .note { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
@@ -106,12 +113,15 @@
 <nav aria-label="節の一覧">
   <a href="#create">共有保管庫を作る</a>
   <a href="#add">メンバーを足す（閲覧者・編集者）</a>
+  <a href="#environment">メンバーの環境で参加の方法を決める</a>
+  <a href="#add-age">age コマンドを使う閲覧者を足す</a>
   <a href="#promote">閲覧者を編集者にする</a>
   <a href="#demote">編集者を閲覧者にする</a>
   <a href="#remove">メンバーを外す</a>
   <a href="#rekey">メンバーの鍵を入れ替える</a>
   <a href="#handover">運営者を交代する</a>
   <a href="#join">メンバーとして参加する（本人に渡す）</a>
+  <a href="#join-age">age コマンドで参加して読む（本人に渡す）</a>
 </nav>
 
 <div class="rules">
@@ -129,7 +139,7 @@
 <section id="create">
   <h2>共有保管庫を作る</h2>
   <p class="who-line">行う人：運営者。メンバーを足す前に、一度だけ行います。</p>
-  <h3>始める前に</h3>
+  <h3>始める前に確かめる</h3>
   <ul class="pre">
     <li>共有保管庫に対応した Kagitaba を、運営者の Mac に入れておきます。編集者になるには、Secure Enclave のある Mac が要ります（ない Mac では「署名用の鍵を作る…」を押せません）。</li>
     <li>同期サービスで、共有保管庫だけを置くフォルダを用意しておきます。</li>
@@ -157,8 +167,9 @@
 <section id="add">
   <h2>メンバーを足す（閲覧者・編集者）</h2>
   <p class="who-line">行う人：本人と運営者。指紋を照らし合わせるため、対面か通話で話せる時間を用意します。</p>
-  <h3>始める前に</h3>
+  <h3>始める前に確かめる</h3>
   <ul class="pre">
+    <li>本人が age コマンドを使うときは、<a href="#add-age">「age コマンドを使う閲覧者を足す」</a>の手順で進めます。</li>
     <li>閲覧者は項目を読むだけで、編集者は項目と名簿を変えて保存できます。どちらで足すかを決めておきます。</li>
     <li>ほかに編集者がいるときは、全員に、未保存の編集を保存してから保存を止めてもらいます。同期が終わったら、運営者は自分の未保存の編集を ⌘S で保存してから ⌘L でロックし、共有保管庫を自分の鍵で開き直します。</li>
     <li>運営者は、ウインドウのタイトルの下に「共有・編集可能」と表示されていることを確かめます。未保存の編集があると「メンバーを変更…」を選べないので、⌘S で保存しておきます。</li>
@@ -169,7 +180,7 @@
     <li><span class="tag me">本人</span><p>「鍵を作る…」を押し、鍵のパスフレーズを2回入力して鍵を作ります。「控えを書き出す…」で控えを作り、この Mac の外に保管します。</p></li>
     <li><span class="tag me">本人</span><p>閲覧者になるときは「公開鍵をコピー」を押します。編集者になるときは、「署名用の鍵を作る…」で署名用の鍵を作ってから、「編集者として参加するための文字列をコピー」を押します。</p></li>
     <li><span class="tag me">本人</span><p>コピーした文字列を、メールやチャットで運営者に送ります。</p></li>
-    <li><span class="tag op">運営者</span><p>「ファイル」→「共有保管庫」→「メンバーを変更…」を選び、「メンバーを足す…」を押して、受け取った文字列を貼ります。名前とメールアドレスが入り、「復号用の指紋」が表示されます。</p></li>
+    <li><span class="tag op">運営者</span><p>「ファイル」→「共有保管庫」→「メンバーを変更…」を選び、「メンバーを足す…」を押します。本人が Kagitaba でコピーした文字列を貼ると、名前とメールアドレスが入力され、「復号用の指紋」が表示されます。</p></li>
     <li><span class="tag both">運営者と本人</span><p>本人の「自分の鍵を管理…」に出る「復号用の指紋」と、運営者のシートの「復号用の指紋」を照らし合わせます。一致したら、運営者が「復号用の指紋が本人の表示と一致した」にチェックを入れます。一致しないときは「キャンセル」を押し、本人がどの鍵の文字列をコピーしたかを確かめます。</p></li>
     <li><span class="tag both">運営者と本人</span><p>編集者として足すときは、運営者が「編集者にする」にチェックを入れ、「署名用の指紋」も同じように照らし合わせて、「署名用の指紋が本人の表示と一致した」にチェックを入れます。「編集者にする」が出ないときは、本人が送った文字列に署名用の公開鍵が入っていません。「キャンセル」を押し、本人に手順3からやり直してもらいます。</p></li>
     <li><span class="tag op">運営者</span><p>「名簿に足す」を押し、「変更の内容」に追加が並んだことを確かめます。ほかに編集者がいるときは、「ほかの編集者に保存を止めてもらい、同期が終わったことを確かめた」にチェックを入れます。</p></li>
@@ -191,10 +202,74 @@
   </div>
 </section>
 
+<section id="environment">
+  <h2>メンバーの環境で参加の方法を決める</h2>
+  <p class="who-line">行う人：運営者。本人に渡す手順と、名簿に登録する役割を決めます。</p>
+  <h3>始める前に確かめる</h3>
+  <ul class="pre">
+    <li>本人に、使うパソコンと、項目や名簿を編集する必要があるかを聞きます。</li>
+    <li>Kagitaba を使うには macOS 14 以降が要ります。配布する dmg は Apple シリコンの Mac（arm64）専用です。Intel の Mac ではソースからビルドします。</li>
+  </ul>
+  <h3>参加の方法を選ぶ</h3>
+  <table>
+    <tr><th>本人の環境を選ぶ</th><th>Kagitaba を使えるか</th><th>どの役割になれるか</th><th>age で読めるか</th></tr>
+    <tr><td>Apple シリコンの Mac を使う</td><td>使えます</td><td>閲覧者にも編集者にもなれます</td><td>読めます</td></tr>
+    <tr><td>Intel の Mac でビルドしない</td><td>使えません</td><td>閲覧者に限ります</td><td>読めます</td></tr>
+    <tr><td>Secure Enclave のある Intel の Mac でソースからビルドする</td><td>使えます</td><td>閲覧者にも編集者にもなれます</td><td>読めます</td></tr>
+    <tr><td>Secure Enclave のない Intel の Mac でソースからビルドする</td><td>使えます</td><td>閲覧者に限ります</td><td>読めます</td></tr>
+    <tr><td>Windows を使う</td><td>使えません</td><td>閲覧者に限ります</td><td>読めます</td></tr>
+    <tr><td>Linux を使う</td><td>使えません</td><td>閲覧者に限ります</td><td>読めます</td></tr>
+  </table>
+  <ol class="steps">
+    <li><span class="tag op">運営者</span><p>Kagitaba を使う人には、<a href="#join">「メンバーとして参加する」</a>を渡します。Secure Enclave がない Mac でも、Kagitaba で閲覧者として署名と世代のつながりを確かめられます。age コマンドは要りません。</p></li>
+    <li><span class="tag op">運営者</span><p>編集を頼むときは、本人に「ファイル」→「共有保管庫」→「自分の鍵を管理…」で復号用の鍵を作ってもらいます。「署名用の鍵を作る…」を押せるか、すでに「署名用の指紋」が表示されていれば、編集者になれます。Apple シリコンの Mac にはどれも Secure Enclave があります。Secure Enclave がない Mac ではボタンを押せません。</p></li>
+    <li><span class="tag op">運営者</span><p>Kagitaba を使えない人や、Mac に入れない人には、<a href="#join-age">「age コマンドで参加して読む」</a>を渡します。age コマンドだけで参加する人は、どの環境でも閲覧者に限ります。</p></li>
+  </ol>
+  <div class="note">
+    <h3>age コマンドの制限に注意する</h3>
+    <ul>
+      <li>age だけでは、署名、世代のつながり、古い世代への差し戻しを確かめられません。初めて開くときの確認用の文字列も使えません。</li>
+      <li>Touch ID、クリップボードの自動消去、Chrome 拡張機能は使えません。共有保管庫を書き換えることもできません。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="add-age">
+  <h2>age コマンドを使う閲覧者を足す</h2>
+  <p class="who-line">行う人：運営者と本人。指紋を照らし合わせるため、対面か通話で話せる時間を用意します。</p>
+  <h3>始める前に確かめる</h3>
+  <ul class="pre">
+    <li>運営者は本人に<a href="#join-age">「age コマンドで参加して読む」</a>を渡します。age だけでは編集者になれません。</li>
+    <li>ほかに編集者がいるときは、全員に、未保存の編集を保存してから保存を止めてもらいます。同期が終わったら、運営者は自分の未保存の編集を ⌘S で保存してから ⌘L でロックし、共有保管庫を自分の鍵で開き直します。</li>
+    <li>運営者は、ウインドウのタイトルの下に「共有・編集可能」と表示されていることを確かめます。未保存の編集があると「メンバーを変更…」を選べないので、⌘S で保存しておきます。</li>
+  </ul>
+  <h3>公開鍵を登録して共有する</h3>
+  <ol class="steps">
+    <li><span class="tag me">本人</span><p>age-keygen で鍵を作り、メールやチャットで公開鍵（<code>age1…</code>）だけを運営者に送ります。名前とメールアドレスは別に伝えます。秘密鍵、鍵のファイル、パスフレーズは送りません。</p></li>
+    <li><span class="tag op">運営者</span><p>「ファイル」→「共有保管庫」→「メンバーを変更…」を選び、「メンバーを足す…」を押します。「メンバーの文字列」に公開鍵だけを貼ります。名前とメールアドレスは自動で入力されないので、本人から聞いたものを入力します。「編集者にする」は表示されません。</p></li>
+    <li><span class="tag both">運営者と本人</span><p>本人は手元の公開鍵の文字列（UTF-8、改行なし）の SHA-256 を計算し、結果を小文字の16進数で読み上げます。運営者は対面か通話で、シートの「復号用の指紋」と全64桁を照らし合わせます。シートでは8桁ずつ空白で区切られます。</p></li>
+    <li><span class="tag op">運営者</span><p>一致しないときは「キャンセル」を押し、本人と公開鍵を確かめ直します。一致したら「復号用の指紋が本人の表示と一致した」にチェックを入れ、「名簿に足す」を押します。</p></li>
+    <li><span class="tag op">運営者</span><p>「変更の内容」に追加が並んだことを確かめます。ほかに編集者がいるときは、「ほかの編集者に保存を止めてもらい、同期が終わったことを確かめた」にチェックを入れます。「確定して保存」を押し、「名簿を変更し、第〈n〉世代を保存しました。」で始まる知らせが出たことを確かめます。</p></li>
+    <li><span class="tag sync">同期サービス</span><p>運営者が、共有保管庫のフォルダを本人と共有します。<strong>閲覧のみの権限で共有することを強く勧めます。</strong>age ではファイルの署名や世代を確かめられず、本人はフォルダの権限と、運営者が正しいファイルを置くことを信頼するしかありません。</p></li>
+    <li><span class="tag me">本人</span><div>
+      <p>同期が終わったら、鍵と共有保管庫のパスを手元のものに置き換え、鍵のパスフレーズを入力して開きます。エラーがなく、最後の行の種類を示す <code>summary</code> が表示されたら、運営者に伝えます。確認用の文字列は表示されません。</p>
+      <pre><code>age -d -i key.age '共有保管庫.age' | jq -r 'select(.kind == "summary") | .kind'</code></pre>
+    </div></li>
+    <li><span class="tag op">運営者</span><p>保存を止めてもらった編集者には、⌘L でロックして開き直してもらいます。運営者と編集者がそれぞれ「ファイル」→「共有保管庫」→「メンバーを確認…」を選び、対面か通話で確認用の文字列が一致したら、保存を再開してもらいます。</p></li>
+  </ol>
+  <div class="note">
+    <h3>指紋と世代の食い違いに注意する</h3>
+    <ul>
+      <li>メールやチャットで届いた指紋や、名簿の名前とメールアドレスだけで本人を確認しません。</li>
+      <li>開き直した編集者に「この Mac の記録と食い違います」と表示されたときは、保存を再開せずに、どのファイルを残すかを運営者と確かめます。</li>
+    </ul>
+  </div>
+</section>
+
 <section id="promote">
   <h2>閲覧者を編集者にする</h2>
   <p class="who-line">行う人：本人と運営者。指紋を照らし合わせるため、対面か通話で話せる時間を用意します。</p>
-  <h3>始める前に</h3>
+  <h3>始める前に確かめる</h3>
   <ul class="pre">
     <li>本人が編集に使う Mac には、Secure Enclave が要ります（ない Mac では「署名用の鍵を作る…」を押せません）。</li>
     <li>ほかに編集者がいるときは、全員に、未保存の編集を保存してから保存を止めてもらいます。同期が終わったら、運営者は自分の未保存の編集を ⌘S で保存してから ⌘L でロックし、共有保管庫を自分の鍵で開き直します。</li>
@@ -225,7 +300,7 @@
 <section id="demote">
   <h2>編集者を閲覧者にする</h2>
   <p class="who-line">行う人：運営者（対象の本人以外の編集者）。本人には保存を止めてもらい、最後に開き直してもらいます。自分を閲覧者にすることはできません。</p>
-  <h3>始める前に</h3>
+  <h3>始める前に確かめる</h3>
   <ul class="pre">
     <li>本人と、ほかの編集者全員に、未保存の編集を保存してから保存を止めてもらいます。同期が終わったら、運営者は自分の未保存の編集を ⌘S で保存してから ⌘L でロックし、共有保管庫を自分の鍵で開き直します。</li>
     <li>運営者は、ウインドウのタイトルの下に「共有・編集可能」と表示されていることを確かめます。未保存の編集があると「メンバーを変更…」を選べないので、⌘S で保存しておきます。</li>
@@ -252,7 +327,7 @@
 <section id="remove">
   <h2>メンバーを外す</h2>
   <p class="who-line">行う人：運営者（対象の本人以外の編集者）。自分を外すことはできません。</p>
-  <h3>始める前に</h3>
+  <h3>始める前に確かめる</h3>
   <ul class="pre">
     <li>ほかに編集者がいるときは、全員に、未保存の編集を保存してから保存を止めてもらいます。同期が終わったら、運営者は自分の未保存の編集を ⌘S で保存してから ⌘L でロックし、共有保管庫を自分の鍵で開き直します。</li>
     <li>運営者は、ウインドウのタイトルの下に「共有・編集可能」と表示されていることを確かめます。未保存の編集があると「メンバーを変更…」を選べないので、⌘S で保存しておきます。</li>
@@ -284,9 +359,15 @@
     <tr><th>本人の状況</th><th>行うこと</th></tr>
     <tr><td>新しい Mac に移り、鍵の控えと鍵のパスフレーズがある</td><td>本人が新しい Mac で「ファイル」→「共有保管庫」→「自分の鍵を管理…」→「鍵のファイルを読み込む…」を押し、控えを選んで鍵のパスフレーズを入力します。閲覧者は名簿を変えずに、下の手順9〜10だけを行います。編集者は署名用の鍵を移せないので、読み込んだ鍵の「署名用の鍵を作る…」で署名用の鍵を作り、下の手順2から行います。</td></tr>
     <tr><td>控えだけをなくした</td><td>元の Mac で鍵を使えて、鍵のパスフレーズが分かれば、「控えを書き出す…」で控えを書き出し直します。名簿は変えません。</td></tr>
-    <tr><td>鍵のパスフレーズを忘れた、元の Mac も控えもない、鍵が他人の手に渡ったおそれがある</td><td>新しい鍵を作り、下の手順1から行います。</td></tr>
+    <tr><td>age コマンドを使う閲覧者が鍵を入れ替える</td><td>手順1〜2の代わりに、本人は同期フォルダの外で、<code>new-key.age</code> がないことを確かめてから新しい鍵を作ります。パスフレーズを2回入力し、暗号化した鍵の控えを別の場所に保管します。運営者には公開鍵（<code>age1…</code>）だけを送ります。
+      <pre><code>age-keygen | age -p -o new-key.age</code></pre>
+      運営者は手順3で「鍵を入れ替える…」にこの公開鍵を貼ります。手順4は省きます。手順5では、本人が新しい公開鍵の文字列（UTF-8、改行なし）の SHA-256 を計算し、対面か通話で運営者の「復号用の指紋」と全64桁を照らし合わせます。一致したら運営者がチェックを入れ、手順6〜8を進めます。一致しなければ「キャンセル」を押します。
+      <p>手順9〜10の代わりに、本人は同期後、共有保管庫のパスを置き換えて新しい鍵で開きます。エラーがなく <code>summary</code> が表示されたら、運営者に伝えます。確認用の文字列のシートは表示されません。</p>
+      <pre><code>age -d -i new-key.age '共有保管庫.age' | jq -r 'select(.kind == "summary") | .kind'</code></pre>
+    </td></tr>
+    <tr><td>Kagitaba を使う人が鍵のパスフレーズを忘れた、元の Mac も控えもない、鍵が他人の手に渡ったおそれがある</td><td>新しい鍵を作り、下の手順1から行います。</td></tr>
   </table>
-  <h3>始める前に</h3>
+  <h3>始める前に確かめる</h3>
   <ul class="pre">
     <li>自分の復号用の鍵は、自分では入れ替えられません。運営者自身の鍵は、ほかの編集者に入れ替えてもらいます。署名用の鍵だけを入れ替えるときは、元の Mac で編集できるうちに、自分の行の「鍵を入れ替える…」で入れ替えられます。</li>
     <li>ほかに編集者がいるときは、全員に、未保存の編集を保存してから保存を止めてもらいます。同期が終わったら、運営者は自分の未保存の編集を ⌘S で保存してから ⌘L でロックし、共有保管庫を自分の鍵で開き直します。</li>
@@ -318,7 +399,7 @@
 <section id="handover">
   <h2>運営者を交代する</h2>
   <p class="who-line">行う人：前の運営者と新しい運営者。前の運営者は自分を閲覧者にしたり外したりできないので、後半は新しい運営者が行います。指紋を照らし合わせるため、対面か通話で話せる時間を用意します。</p>
-  <h3>始める前に</h3>
+  <h3>始める前に確かめる</h3>
   <ul class="pre">
     <li>新しい運営者は、Secure Enclave のある Mac に、共有保管庫に対応した Kagitaba を入れておきます。</li>
     <li>新しい運営者がすでに編集者なら、手順1〜5は行わずに手順6から始めます。</li>
@@ -351,6 +432,11 @@
 <section id="join" class="hand">
   <h2>メンバーとして参加する（本人に渡す）</h2>
   <p class="who-line">行う人：メンバーになる人。この節は、運営者からメンバーになる人に渡します。</p>
+  <h3>始める前に確かめる</h3>
+  <ul class="pre">
+    <li>Kagitaba には macOS 14 以降が要ります。配布する dmg は Apple シリコンの Mac（arm64）専用です。Intel の Mac ではソースからビルドします。</li>
+    <li>Kagitaba を使えない人や Mac に入れない人は、運営者から<a href="#join-age">「age コマンドで参加して読む」</a>を受け取ってください。</li>
+  </ul>
   <h3>手順</h3>
   <ol class="steps">
     <li><span class="tag me">本人</span><p>共有保管庫に対応した Kagitaba を、自分の Mac に入れます。編集者になるには、Secure Enclave のある Mac が要ります。</p></li>
@@ -372,6 +458,99 @@
       <li>保存が競合で止まったときは、「ファイル」→「共有保管庫」→「作業控えを書き出す…」で編集を残してから、運営者に伝えます。</li>
       <li>開くときに「この Mac の記録と食い違います」など、開けない知らせが出たときは、その文面を運営者に伝えます。</li>
       <li>共有保管庫のファイルは、Kagitaba 以外で書き換えません。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="join-age" class="hand">
+  <h2>age コマンドで参加して読む（本人に渡す）</h2>
+  <p class="who-line">行う人：閲覧者になる本人。指紋は運営者と対面か通話で照らし合わせます。</p>
+  <h3>始める前に準備する</h3>
+  <ul class="pre">
+    <li>age v1.3.2 の <code>age</code> と <code>age-keygen</code>、それに <code>jq</code> を用意します。macOS と Linux では zsh か Bash、Windows では PowerShell 7.4 以降を使います。Windows でのコマンド例は試していません。</li>
+    <li>同期フォルダの外で、自分だけが使えるフォルダを端末で開きます。鍵を上書きしないように、<code>key.age</code> がないことを確かめます。</li>
+    <li>age だけでは共有保管庫の署名、世代のつながり、古い世代への差し戻しを確かめられません。運営者に、同期サービスで閲覧のみの権限で共有するよう頼みます。</li>
+  </ul>
+  <h3>鍵を作って指紋を照らし合わせる</h3>
+  <ol class="steps">
+    <li><span class="tag me">本人</span><div>
+      <p>次の1行をまとめて実行し、鍵のパスフレーズを2回入力します。秘密鍵は平文でディスクに残らず、暗号化された鍵が <code>key.age</code> に保存されます。</p>
+      <pre><code>age-keygen | age -p -o key.age</code></pre>
+      <p>量子耐性の鍵は Kagitaba で使えないので、<code>-pq</code> は付けません。<code>-a</code> も付けずにバイナリで保存すると、あとで Mac に移ったとき、Kagitaba の「ファイル」→「共有保管庫」→「自分の鍵を管理…」→「鍵のファイルを読み込む…」で読み込めます。</p>
+    </div></li>
+    <li><span class="tag me">本人</span><div>
+      <p>標準エラー出力の <code>Public key:</code> のあとに公開鍵が表示されます。先頭が <code>age1</code> で、<code>age1pq1</code> で始まっていないことを確かめます。次の1行で同じ公開鍵を取り出せることを確かめ、<code>key.age</code> の控えを暗号化したまま別の場所に保管します。</p>
+      <pre><code>age -d key.age | age-keygen -y</code></pre>
+    </div></li>
+    <li><span class="tag me">本人</span><p>メールやチャットで、<code>age1</code> から始まる公開鍵だけを運営者に送ります。名前とメールアドレスは別に伝えます。どちらも名簿に載り、メンバー全員が読めます。<strong>秘密鍵、鍵のファイル、パスフレーズは誰にも送りません。</strong></p></li>
+    <li><span class="tag me">本人</span><div>
+      <p>次の例の <code>age1…</code> を手順2で取り出した公開鍵全体に置き換えます。公開鍵の文字列（UTF-8、改行なし）の SHA-256 が復号用の指紋です。</p>
+      <p>macOS では次のコマンドを使います。</p>
+      <pre><code>printf '%s' 'age1…' | shasum -a 256</code></pre>
+      <p>Linux では次のコマンドを使います。</p>
+      <pre><code>printf '%s' 'age1…' | sha256sum</code></pre>
+      <p>Windows では PowerShell で計算します。</p>
+      <pre><code>$key = [Text.Encoding]::UTF8.GetBytes('age1…')
+$hash = [Security.Cryptography.SHA256]::HashData($key)
+[Convert]::ToHexString($hash).ToLowerInvariant()</code></pre>
+    </div></li>
+    <li><span class="tag both">運営者と本人</span><p>本人は結果の先頭にある小文字の16進数64桁を、対面か通話で8桁ずつ読み上げます。運営者は Kagitaba の「復号用の指紋」と照らし合わせます。1桁でも違えば、運営者が「キャンセル」を押し、2人で公開鍵を確かめ直します。</p></li>
+    <li><span class="tag me">本人</span><p>運営者が名簿に登録してフォルダを共有したら、同期が終わるのを待ちます。初めて開くときの確認用の文字列は age では表示されません。</p></li>
+  </ol>
+  <h3>項目を探して値を読む</h3>
+  <ol class="steps">
+    <li><span class="tag me">本人</span><div>
+      <p>鍵のあるフォルダで、以下の例の <code>共有保管庫.age</code> を同期したファイルのパスに置き換えます。開くたびに鍵のパスフレーズを入力します。復号結果は1行に1件の JSON が入った JSON Lines です。保管庫全体を表示せず、必要な行と欄だけを <code>jq</code> で選びます。</p>
+      <pre><code>age -d -i key.age '共有保管庫.age' | jq '
+  select(.kind == "item" and .deleted != true)
+  | {vault_title, id}'</code></pre>
+      <p>項目のタイトルと ID が表示されます。ゴミ箱の項目も含めるには <code>and .deleted != true</code> を外します。項目がなければ何も表示されません。初回は開けたかどうかを運営者に伝えます。</p>
+    </div></li>
+    <li><span class="tag me">本人</span><div>
+      <p><code>項目ID</code> を一覧の <code>id</code> に置き換え、1件だけ読みます。ログインのユーザー名とパスワードは <code>value</code>、各節の欄の名前と値は <code>t</code> と <code>v</code>、ノートは <code>notesPlain</code> に入っています。</p>
+      <pre><code>age -d -i key.age '共有保管庫.age' | jq --arg id '項目ID' '
+  select(.kind == "item" and .id == $id)
+  | .details
+  | {fields: [.fields[]?
+       | select(.designation == "username" or .designation == "password")
+       | {designation, value}],
+     sections: [.sections[]?.fields[]? | {t, v}],
+     notesPlain}'</code></pre>
+    </div></li>
+    <li><span class="tag me">本人</span><div>
+      <p>添付を取り出すときは、<code>項目ID</code> を親の項目の <code>id</code> に置き換え、添付のファイル名と ID を調べます。同じ名前の添付でも ID は異なります。</p>
+      <pre><code>age -d -i key.age '共有保管庫.age' | jq --arg id '項目ID' '
+  select(.kind == "attachment" and .parent_candidate == $id)
+  | {vault_filename, id}'</code></pre>
+    </div></li>
+    <li><span class="tag me">本人</span><div>
+      <p><code>項目ID</code> と <code>添付ID</code> をそれぞれの <code>id</code> に置き換え、1件の <code>vault_data_base64</code> を Base64 から元のバイト列に戻します。<code>添付.bin</code> は自分で決めた書き出し先のパスに置き換えます。同期フォルダの外で、自分だけが使える場所と未使用のファイル名を選びます。</p>
+      <p>macOS と Linux では次のコマンドを使います。</p>
+      <pre><code>(set -C -o pipefail
+data=$(age -d -i key.age '共有保管庫.age' | jq -er --arg id '項目ID' --arg file '添付ID' '
+  select(.kind == "attachment" and .parent_candidate == $id and .id == $file)
+  | .vault_data_base64') &amp;&amp;
+printf '%s' "$data" | base64 -d &gt; '添付.bin')</code></pre>
+      <p>Windows では PowerShell で書き出します。</p>
+      <pre><code>$data = age -d -i key.age '共有保管庫.age' | jq -er --arg id '項目ID' --arg file '添付ID' '
+  select(.kind == "attachment" and .parent_candidate == $id and .id == $file)
+  | .vault_data_base64'
+if ($LASTEXITCODE -eq 0) {
+  $bytes = [Convert]::FromBase64String($data)
+  $path = [IO.Path]::GetFullPath('添付.bin', $PWD.Path)
+  $out = [IO.File]::Open($path, 'CreateNew')
+  try { $out.Write($bytes, 0, $bytes.Length) }
+  finally { $out.Dispose() }
+}</code></pre>
+    </div></li>
+  </ol>
+  <div class="note">
+    <h3>復号した内容の扱いに注意する</h3>
+    <ul>
+      <li>復号した JSON Lines には、パスワード、ノート、添付、メンバーの名前とメールアドレスが含まれます。ファイルには保存しません。表示した値は端末をスクロールすると読めるので、作業後にスクロール履歴も消します。</li>
+      <li>書き出した添付は暗号化されません。同期フォルダには書き出さず、使い終わったら削除します。</li>
+      <li>共有保管庫を書き換えたり、暗号化し直して上書きしたりしません。署名や世代を確かめられないので、不審な点があれば使うのをやめて運営者に確かめます。</li>
+      <li>鍵と控えをなくしたり、鍵のパスフレーズを忘れたりしたときは、別のファイル名で新しい鍵を作り、運営者に入れ替えを頼みます。</li>
     </ul>
   </div>
 </section>
