@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strconv"
@@ -62,6 +63,11 @@ func decrypt(ciphertext, pass []byte) ([]byte, error) {
 		return nil, err
 	}
 	id.SetMaxWorkFactor(18) // AgileDump の出力設定。任意のヘッダーによる過大なメモリ確保を避ける。
+	return unseal(ciphertext, id)
+}
+
+// unseal は復号し、上限を超える中身を拒む。
+func unseal(ciphertext []byte, id age.Identity) ([]byte, error) {
 	reader, err := age.Decrypt(bytes.NewReader(ciphertext), id)
 	if err != nil {
 		return nil, err
@@ -74,31 +80,104 @@ func decrypt(ciphertext, pass []byte) ([]byte, error) {
 	return plain, nil
 }
 
-func encrypt(plain, pass []byte) ([]byte, error) {
-	recipient, err := age.NewScryptRecipient(string(pass))
-	if err != nil {
-		return nil, err
-	}
+// seal は全員に宛てて暗号化し、上限を超える暗号文を拒む。
+func seal(plain []byte, recipients ...age.Recipient) ([]byte, error) {
 	var buffer bytes.Buffer
-	writer, err := age.Encrypt(&buffer, recipient)
+	writer, err := age.Encrypt(&buffer, recipients...)
 	if err != nil {
 		return nil, err
 	}
 	if _, err = writer.Write(plain); err != nil {
 		return nil, err
 	}
-	if err = writer.Close(); err != nil {
-		return nil, err
-	}
-	if buffer.Len() > limit {
+	if err = writer.Close(); err != nil || buffer.Len() > limit {
 		return nil, invalid
 	}
-	verified, err := decrypt(buffer.Bytes(), pass)
+	return buffer.Bytes(), nil
+}
+
+func encrypt(plain, pass []byte) ([]byte, error) {
+	recipient, err := age.NewScryptRecipient(string(pass))
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := seal(plain, recipient)
+	if err != nil {
+		return nil, err
+	}
+	verified, err := decrypt(sealed, pass)
 	defer clear(verified)
 	if err != nil || !bytes.Equal(verified, plain) {
 		return nil, invalid
 	}
-	return buffer.Bytes(), nil
+	return sealed, nil
+}
+
+// 共有用の保管庫の復号用の鍵（X25519）。docs/sharing.md の「Go と Swift の分担」の操作 6〜8。
+
+// x25519Identity は、age-keygen の出力の形（# の注釈の行を含む）から、X25519 の秘密鍵をちょうど1つ読む。
+func x25519Identity(text []byte) (*age.X25519Identity, error) {
+	ids, err := age.ParseIdentities(bytes.NewReader(text))
+	if err != nil || len(ids) != 1 {
+		return nil, invalid
+	}
+	id, ok := ids[0].(*age.X25519Identity)
+	if !ok {
+		return nil, invalid
+	}
+	return id, nil
+}
+
+// keyPair は、text が空なら鍵の組を作って「秘密鍵 LF 公開鍵」を返す。空でなければ、その秘密鍵の公開鍵だけを返す。
+func keyPair(text []byte) ([]byte, error) {
+	if len(text) == 0 {
+		id, err := age.GenerateX25519Identity()
+		if err != nil {
+			return nil, err
+		}
+		return []byte(id.String() + "\n" + id.Recipient().String()), nil
+	}
+	id, err := x25519Identity(text)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(id.Recipient().String()), nil
+}
+
+// encryptTo は、LF で区切った公開鍵（age1…）の全員に宛てて暗号化する。空の一覧、X25519 以外、重複を拒む。
+func encryptTo(plain, list []byte) ([]byte, error) {
+	var recipients []age.Recipient
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(list), "\n") {
+		r, err := age.ParseX25519Recipient(line)
+		if err != nil || seen[r.String()] {
+			return nil, invalid
+		}
+		seen[r.String()] = true
+		recipients = append(recipients, r)
+	}
+	return seal(plain, recipients...)
+}
+
+// onlyX25519 は、ヘッダーの区間がすべて X25519 のときだけ、鍵で開く。
+// パスフレーズ方式やほかの方式の区間が混ざったファイルは、共有用の保管庫として受け付けない。
+type onlyX25519 struct{ id *age.X25519Identity }
+
+func (o onlyX25519) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
+	for _, s := range stanzas {
+		if s.Type != "X25519" {
+			return nil, fmt.Errorf("unexpected stanza %q", s.Type)
+		}
+	}
+	return o.id.Unwrap(stanzas)
+}
+
+func decryptWith(ciphertext, text []byte) ([]byte, error) {
+	id, err := x25519Identity(text)
+	if err != nil {
+		return nil, err
+	}
+	return unseal(ciphertext, onlyX25519{id})
 }
 
 // 文字列の葉だけを置換する。隣接する大きな数値や未知のフィールドは再解釈しない。
@@ -473,7 +552,9 @@ func attachment(data []byte, maxBytes int) ([]byte, error) {
 
 //export KTTransform
 func KTTransform(op C.int, input *C.uint8_t, n C.size_t, arg *C.uint8_t, m C.size_t, out **C.uint8_t, outLen *C.size_t) C.int {
-	if n > limit || m > limit || (op <= 2 && (m == 0 || m > 65536)) {
+	// パスフレーズ、公開鍵の一覧、秘密鍵を受け取る操作は、引数を必須にする。
+	needsArg := op == 1 || op == 2 || op == 7 || op == 8
+	if n > limit || m > limit || (needsArg && (m == 0 || m > 65536)) {
 		return 1
 	}
 	a := unsafe.Slice((*byte)(unsafe.Pointer(input)), int(n))
@@ -491,6 +572,12 @@ func KTTransform(op C.int, input *C.uint8_t, n C.size_t, arg *C.uint8_t, m C.siz
 		result, err = attachment(a, 64<<20)
 	case 5:
 		result, err = attachment(a, limit)
+	case 6:
+		result, err = keyPair(a)
+	case 7:
+		result, err = encryptTo(a, b)
+	case 8:
+		result, err = decryptWith(a, b)
 	default:
 		return 1
 	}

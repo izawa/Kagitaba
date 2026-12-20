@@ -230,7 +230,7 @@ private struct PassphraseChangeView: View {
 }
 
 /// 新しいパスフレーズを2回入力する欄と、その検査結果。
-private struct NewPassphraseFields: View {
+struct NewPassphraseFields: View {
     @Binding var password: String
     @Binding var confirmation: String
     let problem: String?

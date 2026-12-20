@@ -42,6 +42,7 @@ import Darwin
         try await checkBiometricUnlock(in: root, original: original, password: String(decoding: pass, as: UTF8.self))
         try await checkBiometricResume(at: root.appendingPathComponent("指紋試験.age"), original: original, password: String(decoding: pass, as: UTF8.self))
         try await checkCreateVault(in: root)
+        try checkSharedKeys(in: root)
         try await checkBackups(in: root)
         try await checkOrder(in: root)
         try await checkAppUpdate(in: root.appendingPathComponent("更新試験", isDirectory: true))

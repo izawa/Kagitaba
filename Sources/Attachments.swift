@@ -51,13 +51,14 @@ enum AttachmentFile {
     }
 
     static func export(_ record: Data, to url: URL) async throws {
-        guard !VaultFile.isReserved(url.lastPathComponent) else { throw VaultError.reservedName }
         guard let data = try? VaultCodec.transform(5, record) else { throw VaultError.attachmentData }
         try writeNewFile(at: url) { try $0.write(contentsOf: data) }
     }
 
     /// 平文を書く前に、作ったファイルが引き継いだ ACL を調べる。失敗したら、同じファイルが残っている場合だけ消す。
+    /// Kagitaba がロックファイルや一時ファイルに使う名前には書かない（保存のときに消されたり、保存を妨げたりする）。
     static func writeNewFile(at url: URL, write: (FileHandle) throws -> Void) throws {
+        guard !VaultFile.isReserved(url.lastPathComponent) else { throw VaultError.reservedName }
         let path = url.path
         let fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw errno == EEXIST ? VaultError.exists : VaultError.write }

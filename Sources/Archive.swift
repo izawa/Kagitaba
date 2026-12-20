@@ -46,7 +46,11 @@ enum VaultCodec {
         }
         if status == 2 { throw VaultError.duplicate }
         guard status == 0, let output else {
-            throw op == 1 ? VaultError.unlock : (op == 2 ? VaultError.seal : VaultError.invalidDetails)
+            switch op {
+            case 1, 8: throw VaultError.unlock
+            case 2, 7: throw VaultError.seal
+            default: throw VaultError.invalidDetails
+            }
         }
         return Data(bytesNoCopy: output, count: size, deallocator: .custom { ptr, length in
             memset_s(ptr, length, 0, length)

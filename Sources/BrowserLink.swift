@@ -85,13 +85,8 @@ final class BrowserLink {
 
     fileprivate var broker: BrowserApproval { approval }
 
-    /// ディレクトリが自分の所有のディレクトリ（シンボリックリンクでない）で、権限が 0700 であることを確かめる。なければ作る。
     private func prepareDirectory() throws {
-        var info = stat()
-        if lstat(directory.path, &info) != 0 {
-            guard errno == ENOENT, mkdir(directory.path, 0o700) == 0, lstat(directory.path, &info) == 0 else { throw Failure.directory }
-        }
-        guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(), info.st_mode & 0o777 == 0o700 else { throw Failure.directory }
+        guard PrivateDirectory.prepare(directory) else { throw Failure.directory }
     }
 
     /// 既存のパスを、シンボリックリンクをたどらずに調べ、自分の所有のソケットのときだけ消す。

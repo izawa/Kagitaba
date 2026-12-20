@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
@@ -38,6 +39,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var updateWindow: NSWindow?
     /// 「利用マニュアル…」のウインドウ。閉じても保管庫はロックしない。
     private var guideWindow: NSWindow?
+    private var sharedKeysWindow: NSWindow?
+    private var sharedKeys: SharedKeysModel?
+    /// 自動ロックの要求と、保管庫のロック（どの経路でも）を受けて、「自分の鍵を管理…」で入力中のパスフレーズを捨てる。
+    private var lockWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
@@ -65,6 +70,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let file = submenu("ファイル", in: menu)
         command("保管庫を開く…", #selector(choose), "o", in: file)
         command("空の保管庫を作る…", #selector(createVault), "", in: file)
+        let shared = NSMenuItem(title: "共有保管庫", action: nil, keyEquivalent: "")
+        shared.submenu = NSMenu(title: "共有保管庫")
+        file.addItem(shared)
+        command("自分の鍵を管理…", #selector(showSharedKeys), "", in: shared.submenu!)
         // 「項目を追加」は種類を選ぶ下位メニュー。⌘N はログイン。
         let add = NSMenuItem(title: "項目を追加", action: nil, keyEquivalent: "")
         add.submenu = NSMenu(title: "項目を追加")
@@ -310,7 +319,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if [#selector(showAbout), #selector(checkForUpdates), #selector(showAssistantGuide)].contains(item.action) { return true }   // 秘密を表示しないので、いつでも開ける
+        if [#selector(showAbout), #selector(checkForUpdates), #selector(showAssistantGuide), #selector(showSharedKeys)].contains(item.action) { return true }   // 保管庫の秘密を表示しないので、いつでも開ける
         // この3つは runModal で警告を出すことがあるので、添付のパネルや確認のシートを出しているあいだは選べない。
         if [#selector(openExtensionStore), #selector(revealBrowserExtension)].contains(item.action) { return !session.sheetOpen }
         if item.action == #selector(toggleBrowserLink) {
@@ -434,6 +443,27 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         NSApp.activate(ignoringOtherApps: true)
         guideWindow?.makeKeyAndOrderFront(nil)
+    }
+    /// 「自分の鍵を管理…」。共有保管庫を開く鍵を扱う。保管庫を開いていなくても使える。
+    @objc func showSharedKeys() {
+        if sharedKeysWindow == nil {
+            let model = SharedKeysModel()
+            let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "自分の鍵を管理"
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: SharedKeysView(model: model))
+            window.center()
+            model.window = window
+            sharedKeysWindow = window
+            sharedKeys = model
+            lockWatch = session.$lockRequests.dropFirst().map { _ in () }
+                .merge(with: session.$document.dropFirst().filter { $0 == nil }.map { _ in () })
+                .sink { [weak model] in model?.cancelInput() }
+        }
+        sharedKeys?.refresh()
+        NSApp.activate(ignoringOtherApps: true)
+        sharedKeysWindow?.makeKeyAndOrderFront(nil)
     }
     /// 「アップデートを確認…」。選ぶたびに GitHub に一度問い合わせる（進行中なら何もしない）。秘密を扱わないので、ロック中でも開ける。
     @objc func checkForUpdates() {
