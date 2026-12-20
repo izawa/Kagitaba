@@ -55,4 +55,4 @@ age --decrypt ./recovery/personal.jsonl.age | jq -c 'select(.kind == "summary") 
 
 ## ライセンス
 
-AgileDump は Kagitaba の一部として ISC ライセンスで配布します。[ライセンス全文](../../LICENSE)・[依存ライブラリのライセンス](../../Bundle/third-party-licenses.txt)
+AgileDump は Kagitaba の一部として MIT ライセンスで配布します。[ライセンス全文](../../LICENSE)・[依存ライブラリのライセンス](../../Bundle/third-party-licenses.txt)
