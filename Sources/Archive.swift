@@ -3,7 +3,7 @@ import CryptoKit
 import Darwin
 
 enum VaultError: LocalizedError {
-    case unreadable, format, unlock, seal, invalidDetails, conflict, exists, duplicate, write, busy, durability, limit, backup, reservedName
+    case unreadable, format, readOnly, unlock, seal, invalidDetails, conflict, exists, duplicate, write, busy, durability, limit, backup, reservedName
     case attachmentLimit, attachmentCapacity, attachmentParent, attachmentDuplicate, attachmentData, attachmentACL
     var errorDescription: String? {
         switch self {
@@ -14,6 +14,7 @@ enum VaultError: LocalizedError {
         case .attachmentData: return "添付のデータを読み取れません。"
         case .attachmentACL: return "保存先のフォルダのアクセス権（ACL）により、ほかの利用者もファイルを読める可能性があります。別のフォルダを選んでください。"
         case .unreadable: return "通常のローカルファイルを選び、読み取り権限を確認してください。"
+        case .readOnly: return "この保管庫は閲覧のみで開いています。"
         case .format: return "AgileDump のスキーマ 1 または 2 の保管庫を開いてください。"
         case .unlock: return "復号できません。アーカイブ用のパスフレーズとファイルを確認してください。"
         case .seal: return "暗号化した内容を検証できませんでした。"

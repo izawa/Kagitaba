@@ -25,6 +25,12 @@ struct SharedKey: Identifiable, Hashable, Sendable {
     let recipient: String
     var id: String { recipient }
 
+    /// age の X25519 の公開鍵の形（age1 と Bech32 の58文字）か。チェックサムは、暗号化するときに age が確かめる。
+    static func isRecipient(_ text: String) -> Bool {
+        let bech32 = Set("qpzry9x8gf2tvdw0s3jn54khce6mua7l".utf8)
+        return text.hasPrefix("age1") && text.utf8.count == 62 && text.utf8.dropFirst(4).allSatisfy(bech32.contains)
+    }
+
     /// 指紋。公開鍵の文字列（age1…）の UTF-8 のバイト列の SHA-256 を、16進数の小文字で書いたもの。
     var fingerprint: String {
         SHA256.hash(data: Data(recipient.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -79,12 +85,11 @@ struct SharedKeyStore: Sendable {
     /// 置いてある鍵の一覧。名前が公開鍵の形（age1 と Bech32 の58文字）でないものと、通常のファイルでないものは無視する。
     func keys() throws -> [SharedKey] {
         try ready()
-        let bech32 = Set("qpzry9x8gf2tvdw0s3jn54khce6mua7l".utf8)
         return try FileManager.default.contentsOfDirectory(atPath: directory.path).compactMap { name -> SharedKey? in
             guard name.hasSuffix(".age") else { return nil }
             let recipient = String(name.dropLast(4))
             var info = stat()
-            guard recipient.hasPrefix("age1"), recipient.utf8.count == 62, recipient.utf8.dropFirst(4).allSatisfy(bech32.contains),
+            guard SharedKey.isRecipient(recipient),
                   lstat(directory.appendingPathComponent(name).path, &info) == 0, info.st_mode & S_IFMT == S_IFREG
             else { return nil }
             return SharedKey(recipient: recipient)

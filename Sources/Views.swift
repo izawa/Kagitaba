@@ -22,7 +22,7 @@ struct VaultView: View {
                         EntryView(session: session, entry: entry).id(entry.id)
                     } else if document.entries.isEmpty {
                         ContentUnavailableView("項目がありません", systemImage: "key.horizontal",
-                                               description: Text("左下の「＋」で最初の項目を追加してください。"))
+                                               description: session.canModify ? Text("左下の「＋」で最初の項目を追加してください。") : nil)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ContentUnavailableView("項目を選択", systemImage: "key.horizontal",
@@ -54,7 +54,10 @@ struct VaultView: View {
                         if session.enrollmentState == .expired {
                             Text(EnrollmentStore.expired).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(width: 340)
                         }
-                        SecureField("アーカイブ用のパスフレーズ", text: passwordInput)
+                        if session.selectedShared {
+                            Text("共有保管庫です。自分の鍵のパスフレーズを入力してください。").foregroundStyle(.secondary)
+                        }
+                        SecureField(session.selectedShared ? "鍵のパスフレーズ" : "アーカイブ用のパスフレーズ", text: passwordInput)
                             .textFieldStyle(.roundedBorder).frame(width: 300).onSubmit { unlock() }
                             .disabled(session.verifyingBiometrics)
                         Button("ロックを解除", action: unlock).buttonStyle(.borderedProminent)
@@ -89,6 +92,13 @@ struct VaultView: View {
         .tint(accent)
         .sheet(isPresented: Binding(get: { session.changingPassphrase && !session.screenLocked }, set: { if !$0 { session.cancelPassphraseChange() } })) {
             PassphraseChangeView(session: session)
+        }
+        .sheet(isPresented: Binding(get: { session.pendingTrust != nil }, set: { if !$0 { session.rejectTrust() } })) {
+            TrustView(session: session)
+        }
+        .sheet(isPresented: Binding(get: { session.showingMembers && session.shared != nil && !session.screenLocked },
+                                    set: { if !$0 { session.showingMembers = false } })) {
+            if let shared = session.shared { MembersView(shared: shared) { session.showingMembers = false } }
         }
         .sheet(isPresented: Binding(get: { session.creatingVault }, set: { if !$0 { session.cancelCreateVault() } })) {
             CreateVaultView(session: session)
@@ -187,6 +197,7 @@ struct VaultView: View {
                 } label: { Image(systemName: "plus") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .help("項目を追加").accessibilityLabel("項目を追加")
+                    .disabled(!session.canModify)
             }.padding(.bottom, 12)
         }.padding(.horizontal, 14).background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: order) { _, _ in session.refreshReferences() }
@@ -220,12 +231,72 @@ private struct PassphraseChangeView: View {
                 Spacer()
                 Button("キャンセル") { session.cancelPassphraseChange() }.keyboardShortcut(.cancelAction)
                 Button("変更して保存") { session.changePassphrase(password, confirmation: confirmation, removeBackups: removeBackups) }
-                    .keyboardShortcut(.defaultAction).disabled(problem != nil)
+                    .keyboardShortcut(.defaultAction).disabled(!session.canModify || problem != nil)
             }
         }
         .textFieldStyle(.roundedBorder)
         .padding(24).frame(width: 440)
         .onDisappear { password = ""; confirmation = ""; removeBackups = false }
+    }
+}
+
+/// 「メンバーを確認…」。名簿、役割、指紋、世代、確認用の文字列を出す。
+private struct MembersView: View {
+    let shared: SharedVaultInfo
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("メンバーを確認").font(.headline)
+            Text("第\(shared.generation)世代。新しいメンバーが初めて開くときは、次の確認用の文字列を対面か通話で伝えてください。")
+                .fixedSize(horizontal: false, vertical: true)
+            Text(shared.confirmation).font(.body.monospaced()).textSelection(.enabled)
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(shared.members, id: \.id) { member in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(member.name)（\(member.isEditor ? "編集者" : "閲覧者")）").bold()
+                            if !member.email.isEmpty { Text(member.email).font(.callout) }
+                            Text("指紋 " + SharedKey(recipient: member.recipient).displayFingerprint)
+                                .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 300)
+            Text("メールアドレスは名簿の名札で、本人確認には使いません。").font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("閉じる", action: close).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24).frame(width: 520)
+    }
+}
+
+/// 初めて開く共有用の保管庫を、担当者の表示と照らし合わせる。一致を確かめるまで、項目を見せない。
+private struct TrustView: View {
+    @ObservedObject var session: VaultSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("共有保管庫を初めて開きます").font(.headline)
+            Text("この Mac では、この共有保管庫を初めて開きます。担当者の Kagitaba の「メンバーを確認…」に出る確認用の文字列と、次の文字列が一致することを、対面か通話で確かめてください。メールやチャットで受け取った文字列とは比べないでください。")
+                .fixedSize(horizontal: false, vertical: true)
+            Text(session.pendingTrust?.confirmation ?? "")
+                .font(.body.monospaced()).textSelection(.enabled)
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            Text("一致したら、この Mac にこの世代を記録して開きます。以後は、この世代の続きだけを開きます。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("一致しない・やめる") { session.rejectTrust() }.keyboardShortcut(.cancelAction)
+                Button("一致した") { session.acceptTrust() }
+            }
+        }
+        .padding(24).frame(width: 480)
     }
 }
 
@@ -283,7 +354,7 @@ private struct EntryView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if copied { Text("コピーしました（30秒後に消去）").font(.caption).foregroundStyle(.secondary) }
-                Button("保存") { session.save(asCopy: false) }.disabled(!session.dirty)
+                Button("保存") { session.save(asCopy: false) }.disabled(!session.canModify || !session.dirty)
                 Button { if session.canClose() { session.lock() } } label: { Image(systemName: "lock") }
                     .accessibilityLabel("ロック").help("保管庫をロック")
             }
@@ -297,10 +368,10 @@ private struct EntryView: View {
                     copyButton(entry.website)
                 }
             }
-            RescueNotes(entry: entry)
+            RescueNotes(entry: entry, canModify: session.canModify)
             if entry.editable {
                 HStack {
-                    Button("編集") { session.startEdit(reveal: revealed) }
+                    Button("編集") { session.startEdit(reveal: revealed) }.disabled(!session.canModify)
                     Toggle("値を表示", isOn: $revealed).toggleStyle(.checkbox)
                     Spacer()
                     Menu {
@@ -309,9 +380,11 @@ private struct EntryView: View {
                         if entry.shelf != .trash { Button("ゴミ箱に移す") { session.setDeleted(true) } }
                         if entry.shelf == .trash { Button("保管庫から削除…", role: .destructive) { confirmingRemoval = true } }
                     } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                        .disabled(!session.canModify)
                 }
                 .confirmationDialog("「\(entry.title)」を保管庫から削除しますか？", isPresented: $confirmingRemoval) {
                     Button("保管庫から削除", role: .destructive) { session.removeFromVault() }
+                        .disabled(!session.canModify)
                     Button("キャンセル", role: .cancel) {}
                 } message: {
                     Text("項目と、その項目の添付を保管庫から取り除きます。保存すると保管庫からは元に戻せませんが、直近\(VaultFile.backupGenerations)世代のバックアップには残ります。")
@@ -320,7 +393,7 @@ private struct EntryView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         AttachmentSection(session: session, attachments: session.document?.linkedAttachments[entry.id] ?? [])
                         let fields = (try? session.document?.details(entry.id)).map(VaultField.read) ?? []
-                        if fields.isEmpty {
+                        if fields.isEmpty && session.canModify {
                             Text("詳細はメニューの「詳細 JSON を編集」で確認できます。").foregroundStyle(.secondary)
                         }
                         ForEach(fields) { field in
@@ -373,11 +446,10 @@ private struct EditorView: View {
     @State private var generatingFor: [String]?
 
     /// ゴミ箱の項目では、添付を足すことも取り除くこともできない。
-    private var attachmentsEditable: Bool { draft.row == nil || session.current?.shelf != .trash }
+    private var attachmentsEditable: Bool { session.canModify && (draft.row == nil || session.current?.shelf != .trash) }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(draft.template.map { "\($0.name)を追加" } ?? "項目を編集").font(.title2.bold())
+    private var editingFields: some View {
+        Group {
             TextField("タイトル", text: $draft.title).textFieldStyle(.roundedBorder)
             TextField("ウェブサイト（任意）", text: $draft.website).textFieldStyle(.roundedBorder)
             if !draft.loginOrigins.isEmpty {
@@ -457,6 +529,13 @@ private struct EditorView: View {
                     AttachmentEditor(session: session, draft: draft)
                 }.frame(maxHeight: 100)
             }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(draft.template.map { "\($0.name)を追加" } ?? "項目を編集").font(.title2.bold())
+            editingFields.disabled(!session.canModify)
             if !draft.error.isEmpty { Text(draft.error).foregroundStyle(.red) }
             HStack {
                 Spacer()
@@ -466,7 +545,7 @@ private struct EditorView: View {
                         try session.apply(draft)
                     } catch { draft.error = (error as? VaultError)?.localizedDescription ?? VaultError.invalidDetails.localizedDescription }
                 }.buttonStyle(.borderedProminent)
-                    .disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.labelsValid)
+                    .disabled(!session.canModify || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.labelsValid)
             }
         }.padding(24).frame(width: 540, height: 575).disableAutocorrection(true)
         .disabled(session.busy)
@@ -516,6 +595,7 @@ private struct PasswordGeneratorView: View {
 /// 救出時に AgileDump が記録した問題と、未確定の削除状態を示す。
 private struct RescueNotes: View {
     let entry: Entry
+    let canModify: Bool
 
     var body: some View {
         if entry.undetermined || !entry.issues.isEmpty {
@@ -523,7 +603,7 @@ private struct RescueNotes: View {
                 Label("救出時の記録", systemImage: "exclamationmark.triangle").font(.callout.bold())
                 if entry.undetermined {
                     Text("削除済みかどうかを確定できませんでした（\(entry.deletionSources)）。"
-                         + (entry.editable ? "メニューの「項目として残す」か「ゴミ箱に移す」で決めてください。" : ""))
+                         + (entry.editable && canModify ? "メニューの「項目として残す」か「ゴミ箱に移す」で決めてください。" : ""))
                 }
                 ForEach(entry.issues, id: \.self) { code in
                     Text("・" + Entry.issueDescription(code)).foregroundStyle(.secondary)

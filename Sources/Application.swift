@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    let session = VaultSession(enrollments: .keychain, references: ReferenceLog(defaults: .standard))
+    let session = VaultSession(enrollments: .keychain, references: ReferenceLog(defaults: .standard), sharedTrust: .keychain)
     var window: NSWindow!
     private var pending: URL?
     /// Kagitaba を操作しないまま、この時間が過ぎたら自動ロックする。
@@ -43,6 +43,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var sharedKeys: SharedKeysModel?
     /// 自動ロックの要求と、保管庫のロック（どの経路でも）を受けて、「自分の鍵を管理…」で入力中のパスフレーズを捨てる。
     private var lockWatch: AnyCancellable?
+    /// 共有用の保管庫を開いているあいだ、ウインドウのサブタイトルに共有の種類と世代を出す。
+    private var sharedWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
@@ -74,6 +76,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         shared.submenu = NSMenu(title: "共有保管庫")
         file.addItem(shared)
         command("自分の鍵を管理…", #selector(showSharedKeys), "", in: shared.submenu!)
+        command("メンバーを確認…", #selector(showMembers), "", in: shared.submenu!)
         // 「項目を追加」は種類を選ぶ下位メニュー。⌘N はログイン。
         let add = NSMenuItem(title: "項目を追加", action: nil, keyEquivalent: "")
         add.submenu = NSMenu(title: "項目を追加")
@@ -111,6 +114,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 630),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Kagitaba"
+        sharedWatch = session.$shared.sink { [weak self] shared in
+            self?.window?.subtitle = shared.map { "共有・閲覧のみ・第\($0.generation)世代" } ?? ""
+        }
         window.contentView = view
         window.minSize = NSSize(width: 690, height: 445)
         window.isRestorable = false
@@ -326,10 +332,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.state = browserLink.running ? .on : .off
             return !session.sheetOpen
         }
+        if item.action == #selector(showMembers) { return session.shared != nil && !session.screenLocked && !session.sheetOpen }
         if item.action == #selector(lock), session.canCancelUnlock { return true }   // 照合中・復号中の解錠を取り消す
         if item.action == #selector(toggleAutoOpen) {
             let selected = autoOpenSelected
             item.state = selected ? .on : .off
+            guard session.shared == nil else { return false }
             // 設定するには、Touch ID の登録がある保管庫を開いている必要がある。保管庫を開いていなければ、設定があるときに解除できる。
             let configured = UserDefaults.standard.string(forKey: Self.autoOpenKey).map { !$0.isEmpty } ?? false
             if session.document == nil { return configured }
@@ -365,7 +373,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(choose): return !session.verifyingBiometrics
         case #selector(clearReferences): return true
         case #selector(createVault): return session.canCreateVault
-        case #selector(save): return session.dirty
+        case #selector(addItem(_:)), #selector(saveCopy): return session.document != nil && session.canModify
+        case #selector(save): return session.canModify && session.dirty
         default: return session.document != nil
         }
     }
@@ -377,6 +386,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// 開いている保管庫を、Chrome から呼ばれたときに自動で開く保管庫にするか。
     /// 設定した保管庫を選んでいるときか、保管庫を開いていないとき（設定した保管庫を移動・削除したときなど）は、解除する。
     @objc func toggleAutoOpen() {
+        guard session.shared == nil else { return }
         if autoOpenSelected || session.document == nil {
             UserDefaults.standard.removeObject(forKey: Self.autoOpenKey)
             approval.cancelPending()   // 自動で開いている途中なら取り消す
@@ -444,6 +454,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.activate(ignoringOtherApps: true)
         guideWindow?.makeKeyAndOrderFront(nil)
     }
+    /// 「メンバーを確認…」。開いている共有用の保管庫の名簿を出す。
+    @objc func showMembers() { session.showingMembers = true }
     /// 「自分の鍵を管理…」。共有保管庫を開く鍵を扱う。保管庫を開いていなくても使える。
     @objc func showSharedKeys() {
         if sharedKeysWindow == nil {
