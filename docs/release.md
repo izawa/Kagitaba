@@ -7,6 +7,8 @@
 - 画面のある Mac。dmg のウインドウの見た目を Finder に設定させるので、初回は「Finder を操作しようとしています」の許可を求められる。
 - ログインキーチェーンに置いた Developer ID Application の証明書と秘密鍵。既定は `Developer ID Application: Yukimitsu Izawa (FJYY683YHH)` で、ほかのものは環境変数 `SIGN_IDENTITY` で渡す。
 - `xcrun notarytool store-credentials` で保存した公証の認証情報。既定のプロファイル名は `developer-id-notary` で、ほかのものは環境変数 `NOTARY_PROFILE` で渡す。
+  - 認証の方式は App 用パスワードである。プロファイルには Apple ID、チーム ID、App 用パスワードの 3 つが入り、ログインキーチェーンの `com.apple.gke.notary.tool` に保存される。App Store Connect の API キー（.p8）は使っていない。
+  - この認証情報の控えは要らない。作り直すには、account.apple.com の「サインインとセキュリティ」で App 用パスワードを新しく作り、`xcrun notarytool store-credentials developer-id-notary --apple-id <Apple ID> --team-id FJYY683YHH` を実行する。パスワードは、コマンドが尋ねたときに入力する。引数で渡すと、シェルの履歴に残る。古いパスワードは同じページで失効する。
 - .crx の署名用の秘密鍵（RSA 2048）。既定は `~/.config/kagitaba/crx-signing-key.pem` で、ほかのものは環境変数 `CRX_SIGNING_KEY` で渡す。この鍵はリポジトリにも Google アカウントにも置かない。なくすと、ストアのサポートに鍵の置き換えを頼むことになり、最大1週間かかる。
 - Google Chrome。.crx の署名に使う。既定は `/Applications/Google Chrome.app` で、ほかのものは実行ファイルのパスを環境変数 `CHROME` で渡す。
 - コミットした状態の作業ツリー。手元の変更（未追跡のファイルを含む）があると中止する。配布物とコミットを対応させるためである。
