@@ -51,7 +51,7 @@ code{font-size:13px;font-weight:bold}
 .note b{color:var(--ink)}
 footer{border-top:1px solid #b7c3c6;padding-top:11px;flex-wrap:wrap}
 a{color:inherit;text-underline-offset:3px}
-@media (min-width:951px),print{.head p{min-height:4.65em}.entry{min-height:78px}.row{grid-template-columns: minmax(166px,43%) 1fr}.note{min-height:98px}}
+@media (min-width:951px),print{.head p{min-height:4.65em}.entry{min-height:88px}.row{grid-template-columns: minmax(166px,43%) 1fr}.note{min-height:98px}}
 @media screen and (max-width:950px){.grid{grid-template-columns:1fr}main{max-width:630px;padding:16px}.entry{min-height:auto}}
 @media screen and (max-width:510px){.row{grid-template-columns:1fr;gap:0}.file{padding:10px}.wrap{gap:4px}.packet{font-size:12px}.packet svg{display:block;margin:auto}.label small{font-size:10px}.body .label{flex-wrap:wrap;gap:2px}.flow{font-size:12px}.head{padding:8px}h2{font-size:20px}.intro{font-size:14px}}
 @page{size:A4 landscape;margin:8mm}
@@ -90,8 +90,8 @@ a{color:inherit;text-underline-offset:3px}
 <p class="note"><b>どこまで暗号化される？</b>　タイトルや URL、添付も含め、内側の白い枠にある JSON Lines 全体をまとめて暗号化します。ファイル名、ファイルの大きさ、更新日時は暗号化されず、Dropbox の上で見えます。</p>
 </article>
 <article>
-<h2>共有用の保管庫 <small>設計案・3人の例</small></h2>
-<div class="entry"><svg><use href="#key"/></svg><div><b>各自の Mac に置く秘密鍵ファイル（別の .age）</b><br>共有フォルダの外に置き、パスフレーズで X25519 秘密鍵を取り出します。</div></div>
+<h2>共有用の保管庫 <small>現行形式・3人の例</small></h2>
+<div class="entry"><svg><use href="#key"/></svg><div><b>各自の Mac に置く秘密鍵ファイル（別の .age）</b><br>共有フォルダの外に置き、パスフレーズで X25519 秘密鍵を取り出します。編集者は、署名用の P-256 の鍵も Mac の Secure Enclave に持ちます。</div></div>
 <div class="down">↓</div>
 <section class="file">
 <div class="label">共有する .age ファイル<small>1 FILE</small></div>
@@ -107,13 +107,13 @@ a{color:inherit;text-underline-offset:3px}
 <div class="label"><div><svg><use href="#lock"/></svg>暗号化された本体</div><small>ChaCha20-Poly1305</small></div>
 <div class="data">
 <div class="row"><code>header</code><span>スキーマ 3、保管庫 ID</span></div>
-<div class="row focus"><code>revision + signature</code><span>世代ごとの記録と編集者の署名</span></div>
-<div class="row focus"><code>roster</code><span>現在の名簿、役割、公開鍵</span></div>
+<div class="row focus"><code>revision + signature</code><span>世代、編集者の署名用の公開鍵、署名</span></div>
+<div class="row focus"><code>roster</code><span>現在の名簿、役割、復号用の公開鍵</span></div>
 <div class="row"><code>item / attachment</code><span>現在の共有項目と添付</span></div>
 <div class="row"><code>summary</code><span>保管庫の末尾</span></div>
 </div></div>
 </section>
-<p class="note"><b>誰が保存した？</b>　閲覧者も編集者も同じ本体を読めます。署名は本体の中にあるので、Kagitaba は復号したあとに、編集者の署名（P-256）で誰の鍵で保存したかを確かめます。Kagitaba のないメンバーは、age-keygen で作った鍵と age -d -i で中身を読めますが、署名は確かめられません。</p>
+<p class="note"><b>誰が保存した？</b>　閲覧者も編集者も同じ本体を読めます。署名は本体の中にあるので、Kagitaba は復号したあとに、revision の行の公開鍵で署名（P-256）を検証し、誰の鍵で保存したかを確かめます。Kagitaba のないメンバーは、age-keygen で作った鍵と age -d -i で中身を読めますが、署名は確かめられません。</p>
 </article>
 </div>
 <footer><span>内側の白枠は復号後の JSON Lines の例。外側の age ヘッダーと、内側の header 行は別物です。</span><span>参照　<a href="format.md">format.md</a>　<a href="sharing.md">sharing.md</a>　<a href="https://age-encryption.org/v1">age v1</a></span></footer>
