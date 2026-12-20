@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kagitaba｜個人用の保管庫と共有用の保管庫の構造</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f6f1;color:#162f43;font:15px/1.55 "Hiragino Sans","Yu Gothic",sans-serif}
+main{max-width:1210px;margin:auto;padding:26px 32px}
+header,footer,h2,.label,.entry,.wrap,.flow,.brand{display:flex;align-items:center;gap:10px}
+header,footer,.label{justify-content:space-between}
+.brand,code,.label small,footer{font-family:Menlo,Consolas,monospace}
+.brand{font-weight:bold;letter-spacing:.1em;font-size:14px}
+svg{width:23px;height:23px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.brand svg{background:#19354a;color:white;padding:5px;width:32px;height:32px;border-radius:9px}
+header{border-bottom:1px solid #b7c3c6;padding-bottom:11px}
+header small,footer{color:#506474;font-size:12px}
+h1{font-size:clamp(24px,3vw,36px);margin:16px 0 3px;letter-spacing:.02em}
+p,h2{margin:0}
+.intro{font-size:16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin:20px 0 15px}
+article{--ink:#086557;--wash:#d9f0e9;--edge:#70b6a6;min-width:0;display:flex;flex-direction:column}
+article+article{--ink:#52439b;--wash:#e9e5fa;--edge:#a99cda}
+h2{font-size:23px;color:var(--ink)}
+h2 small{font-size:12px;border:1px solid var(--edge);border-radius:20px;padding:2px 10px}
+.entry{font-size:14px;min-height:65px;margin:8px 0 0;border:1.5px dashed var(--edge);background:#fff;border-radius:12px;padding:9px 15px;color:var(--ink)}
+.entry b{font-size:16px}
+.entry svg{width:30px;height:30px}
+.down{text-align:center;color:var(--ink);line-height:28px;font-size:22px}
+.file{background:var(--wash);border:2px solid var(--ink);border-radius:19px;padding:12px 15px 15px;flex:1;display:flex;flex-direction:column}
+.label{color:var(--ink);font-weight:bold;font-size:17px}
+.label small{font-size:12px}
+.head{margin-top:9px;border:1px solid var(--edge);background:#ffffffb8;border-radius:11px;padding:10px 12px;font-size:14px}
+.head b{color:var(--ink)}
+.wrap{margin:8px 0;gap:8px}
+.packet{background:white;border:1px solid var(--edge);border-radius:7px;text-align:center;flex:1;padding:7px 2px;color:var(--ink);font-weight:bold}
+.packet svg,.label svg{vertical-align:middle;margin-right:5px}
+.packet svg{width:19px}
+.head p{font-size:13px}
+.flow{justify-content:center;padding:9px 0;color:var(--ink);font-size:14px;font-weight:bold}
+.flow span{font-size:19px}
+.body{background:#183549;color:white;border-radius:12px;padding:12px;flex:1;display:flex;flex-direction:column}
+.body .label{color:white;font-size:16px}
+.body small{color:#cfe0ed}
+.data{margin-top:9px;background:#fff;color:#19364a;border-radius:7px;padding:7px 12px;flex:1;display:flex;flex-direction:column;justify-content:space-between}
+.row{display:grid;grid-template-columns:43% 1fr;align-items:center;gap:5px;font-size:13px;padding:5px 0}
+.row+.row{border-top:1px solid #dde5e7}
+code{font-size:13px;font-weight:bold}
+.focus{color:var(--ink);font-weight:bold}
+.note{font-size:14px;padding:11px 3px 0}
+.note b{color:var(--ink)}
+footer{border-top:1px solid #b7c3c6;padding-top:11px;flex-wrap:wrap}
+a{color:inherit;text-underline-offset:3px}
+@media (min-width:951px),print{.head p{min-height:4.65em}.entry{min-height:78px}.row{grid-template-columns: minmax(166px,43%) 1fr}.note{min-height:98px}}
+@media screen and (max-width:950px){.grid{grid-template-columns:1fr}main{max-width:630px;padding:16px}.entry{min-height:auto}}
+@media screen and (max-width:510px){.row{grid-template-columns:1fr;gap:0}.file{padding:10px}.wrap{gap:4px}.packet{font-size:12px}.packet svg{display:block;margin:auto}.label small{font-size:10px}.body .label{flex-wrap:wrap;gap:2px}.flow{font-size:12px}.head{padding:8px}h2{font-size:20px}.intro{font-size:14px}}
+@page{size:A4 landscape;margin:8mm}
+@media print{body{print-color-adjust:exact;-webkit-print-color-adjust:exact}main{padding:0;zoom:.76}h1{margin-top:8px}.grid{margin:12px 0}}
+</style>
+<svg style="display:none" aria-hidden="true">
+<symbol id="key" viewBox="0 0 24 24"><circle cx="7" cy="12" r="5"/><path d="M12 12h10v4m-5-4v3"/><circle cx="6" cy="12" r=".6"/></symbol>
+<symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+<symbol id="mail" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></symbol>
+</svg>
+<main>
+<header><div class="brand"><svg><use href="#key"/></svg>KAGITABA</div><small>保管庫の構造図　2026.12.20</small></header>
+<h1>共有用の保管庫では、包みが人数分の公開鍵の包みに替わり、中身に名簿と署名が加わる。</h1>
+<p class="intro">age は保存のたびに、乱数から新しいファイル鍵 <b>K</b> を作ります。開くときは、上から順にたどってください。</p>
+<div class="grid">
+<article>
+<h2>個人用の保管庫 <small>現行形式</small></h2>
+<div class="entry"><svg><use href="#key"/></svg><div><b>保管庫のパスフレーズ</b><br>scrypt で、ファイル鍵の包みを開く鍵を作ります。</div></div>
+<div class="down">↓</div>
+<section class="file">
+<div class="label">個人用の .age ファイル<small>1 FILE</small></div>
+<div class="head"><b>age ヘッダー</b>　パスフレーズ用の包みが1つ
+<div class="wrap"><div class="packet"><svg><use href="#mail"/></svg>scrypt で作った鍵で包んだ K</div></div>
+<p>ヘッダーには scrypt の設定とソルトが入ります。パスフレーズは入りません。ヘッダーは、K から作った鍵の HMAC で改ざんを検出します。</p></div>
+<div class="flow"><span>↓</span> K と乱数から HKDF で本体用の鍵を作る</div>
+<div class="body">
+<div class="label"><div><svg><use href="#lock"/></svg>暗号化された本体</div><small>ChaCha20-Poly1305</small></div>
+<div class="data">
+<div class="row"><code>header</code><span>スキーマ 1 または 2</span></div>
+<div class="row focus"><code>item</code><span>ログイン情報、ノートなど</span></div>
+<div class="row"><code>attachment</code><span>項目に添付したファイル</span></div>
+<div class="row"><code>keyset / index など</code><span>移行元の記録（ある場合）</span></div>
+<div class="row"><code>summary</code><span>保管庫の末尾</span></div>
+</div></div>
+</section>
+<p class="note"><b>どこまで暗号化される？</b>　タイトルや URL、添付も含め、内側の白い枠にある JSON Lines 全体をまとめて暗号化します。ファイル名、ファイルの大きさ、更新日時は暗号化されず、Dropbox の上で見えます。</p>
+</article>
+<article>
+<h2>共有用の保管庫 <small>設計案・3人の例</small></h2>
+<div class="entry"><svg><use href="#key"/></svg><div><b>各自の Mac に置く秘密鍵ファイル（別の .age）</b><br>共有フォルダの外に置き、パスフレーズで X25519 秘密鍵を取り出します。</div></div>
+<div class="down">↓</div>
+<section class="file">
+<div class="label">共有する .age ファイル<small>1 FILE</small></div>
+<div class="head"><b>age ヘッダー</b>　各人の公開鍵（X25519）で同じ K を包む
+<div class="wrap">
+<div class="packet"><svg><use href="#mail"/></svg>A さん用 K</div>
+<div class="packet"><svg><use href="#mail"/></svg>B さん用 K</div>
+<div class="packet"><svg><use href="#mail"/></svg>C さん用 K</div>
+</div>
+<p>自分の包みを1つ開けば K が手に入ります。宛名は図示用で、実際の氏名と公開鍵は本体の名簿に入ります。包みの数から、人数は外から分かります。パスフレーズの包みはありません。</p></div>
+<div class="flow"><span>↓</span> K と乱数から HKDF で本体用の鍵を作る</div>
+<div class="body">
+<div class="label"><div><svg><use href="#lock"/></svg>暗号化された本体</div><small>ChaCha20-Poly1305</small></div>
+<div class="data">
+<div class="row"><code>header</code><span>スキーマ 3、保管庫 ID</span></div>
+<div class="row focus"><code>revision + signature</code><span>世代ごとの記録と編集者の署名</span></div>
+<div class="row focus"><code>roster</code><span>現在の名簿、役割、公開鍵</span></div>
+<div class="row"><code>item / attachment</code><span>現在の共有項目と添付</span></div>
+<div class="row"><code>summary</code><span>保管庫の末尾</span></div>
+</div></div>
+</section>
+<p class="note"><b>誰が保存した？</b>　閲覧者も編集者も同じ本体を読めます。署名は本体の中にあるので、Kagitaba は復号したあとに、編集者の署名（P-256）で誰の鍵で保存したかを確かめます。Kagitaba のないメンバーは、age-keygen で作った鍵と age -d -i で中身を読めますが、署名は確かめられません。</p>
+</article>
+</div>
+<footer><span>内側の白枠は復号後の JSON Lines の例。外側の age ヘッダーと、内側の header 行は別物です。</span><span>参照　<a href="format.md">format.md</a>　<a href="sharing.md">sharing.md</a>　<a href="https://age-encryption.org/v1">age v1</a></span></footer>
+</main>
+</html>
