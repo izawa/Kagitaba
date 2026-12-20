@@ -689,39 +689,185 @@ final class VaultSession: ObservableObject {
     /// 共有用の保管庫を、次の世代として署名し、名簿の全員の公開鍵で暗号化して保存する（docs/sharing.md の「保存と競合」）。
     /// 本体を置き換える前に、この Mac の記録が編集の基にした世代のままかを確かめる。置き換えたあとは、読み戻して
     /// 自分の鍵で復号し、組み立てた中身と同じかを確かめてから、記録を進める。確かめられなければ記録を進めない。
-    private func persistShared(_ doc: VaultDocument) {
+    /// roster を渡すと、名簿と編集者を変えた世代にする。done は保存できたときに出す文面。
+    /// 保存のあと、この Mac が編集者のままかを判定し直す。自分の署名用の鍵を入れ替えたときは閲覧のみに切り替わる。
+    private func persistShared(_ doc: VaultDocument, roster: ValidatedRoster? = nil, done: ((SharedVault) -> String)? = nil) {
         guard let editing, let vault = sharedVault, let url, let version else { return }
-        let passphrase = key, keys = sharedKeys, trustStore = sharedTrust
+        let passphrase = key, keys = sharedKeys, trustStore = sharedTrust, signing = sharedSigning
         let storage = SharedVaultStorage(root: sharedKeys.root, vaultID: vault.vaultID)
         busy = true
         busyMessage = "署名して保存しています"
         Task {
             defer { finishBusy() }
             do {
-                let (next, digest, synced) = try await Task.detached(priority: .userInitiated) {
+                let (next, nextEditing, digest, synced) = try await Task.detached(priority: .userInitiated) {
                     let identity = try keys.identity(of: editing.key, passphrase: passphrase)
-                    let plain = try vault.appending(content: doc.sharedContent(), signer: editing.member.id, sign: editing.signer.sign)
+                    let plain = try vault.appending(content: doc.sharedContent(), roster: roster, signer: editing.member.id, sign: editing.signer.sign)
+                    // 復号した保管庫の上限（docs/format.md）。管理用の行と履歴も含めて確かめる。
+                    guard plain.count <= 255 * 1024 * 1024 else { throw VaultError.attachmentCapacity }
                     let next = try SharedVault(plain)
+                    let nextEditing = Self.editing(next, key: editing.key, signing: signing)
                     let cipher = try VaultCodec.transform(7, plain, Data(next.members.map(\.recipient).joined(separator: "\n").utf8))
                     let outcome = try VaultFile.writeShared(cipher, to: url, expected: version, storage: storage, check: {
                         guard try trustStore.load(vault.vaultID)?.digest == vault.latest.digest else { throw SharedVaultError.staleRecord }
                     }, commit: { written in
                         guard written == cipher, (try? VaultCodec.transform(8, written, identity)) == plain else { throw SharedVaultError.readBack }
-                        try trustStore.save(vault.vaultID, next.trustRecord(localKey: editing.localKey))
+                        try trustStore.save(vault.vaultID, next.trustRecord(localKey: nextEditing?.localKey))
                     })
-                    return (next, SHA256.hash(data: cipher), outcome.synced)
+                    return (next, nextEditing, SHA256.hash(data: cipher), outcome.synced)
                 }.value
                 // 置き換えたが同期できなかったときは、記録を進めていない（commit を呼ばない）ので、開いている世代も替えない。
                 guard synced else { return fail(VaultError.sharedDurability) }
                 sharedVault = next
-                shared = SharedVaultInfo(next, editable: true)
+                document = doc
                 self.version = digest
                 dirty = false
+                self.editing = nextEditing
+                shared = SharedVaultInfo(next, editable: nextEditing != nil)
+                var text = done?(next) ?? ""
+                if nextEditing == nil {
+                    // 編集者でなくなった。保存と再開に使う鍵のパスフレーズを残さない。
+                    key = Data()
+                    let listed = next.latest.editors.contains(SharedEditor(id: editing.member.id, key: editing.localKey))
+                    text += (text.isEmpty ? "保存しました。" : "") + (listed
+                        ? "この Mac の署名用の鍵を読み込めないので、この Mac では閲覧だけができます。"
+                        : "この Mac の署名用の鍵は名簿から外れたので、この Mac では閲覧だけができます。")
+                }
+                if !text.isEmpty { message = text }
             } catch VaultError.conflict {
                 fail(SharedVaultError.staleRecord)
             } catch VaultError.backup {
                 fail(SharedVaultError.backup)
             } catch { fail(error) }
+        }
+    }
+
+    /// 「メンバーを変更…」と「バックアップから項目を取り込む…」のシート。どちらも確定すると、すぐ新しい世代として保存する。
+    enum SharedOperation: Equatable { case members, backups }
+    @Published private(set) var sharedOperation: SharedOperation?
+    /// 取り込み元として検証を終えたバックアップ。検索や Chrome への入力には使わない。
+    @Published private(set) var backupSource: SharedVault?
+    /// シートを出したときの lockRequests。そのあとにロックの要求があれば確定しない。
+    private var operationRequest: Int?
+
+    /// 未保存の編集があるときは始めない。名簿の変更や取り込みと、項目の編集を同じ世代に混ぜないため（docs/sharing.md）。
+    var canChangeShared: Bool {
+        editing != nil && sharedVault != nil && document != nil && !dirty && draft == nil && !busy && !screenLocked
+            && !verifyingBiometrics && preview == nil && !sheetOpen && sharedOperation == nil && !showingMembers
+    }
+
+    func beginSharedOperation(_ operation: SharedOperation) {
+        guard canChangeShared else { return }
+        operationRequest = lockRequests
+        sharedOperation = operation
+    }
+
+    func endSharedOperation() {
+        sharedOperation = nil
+        importProblem = nil
+        backupSource = nil
+        operationRequest = nil
+    }
+
+    private func operationValid(_ operation: SharedOperation) -> Bool {
+        sharedOperation == operation && operationRequest == lockRequests && !busy && !dirty && draft == nil && editing != nil
+    }
+
+    /// 名簿の自分の ID。編集者として開いているときだけ。
+    var sharedMemberID: String? { editing?.member.id }
+
+    /// 今の名簿を、編集用の形で返す。
+    func rosterForEditing() -> SharedRoster? { sharedVault.map { SharedRoster($0) } }
+
+    /// 名簿の変更を確かめて保存する。確かめられなければ、その理由を返す（シートは閉じない）。
+    func commitRoster(_ roster: SharedRoster) -> String? {
+        guard operationValid(.members), let editing, let vault = sharedVault, let doc = document else { return nil }
+        do {
+            let validated = try roster.validated(against: vault, signerID: editing.member.id, signerKey: editing.signer.publicKey)
+            endSharedOperation()
+            persistShared(doc, roster: validated) { next in
+                "名簿を変更し、第\(next.latest.generation)世代を保存しました。ほかのメンバーに開き直してもらい、確認用の文字列（\(next.confirmation)）"
+                    + "が一致してから、保存を再開してもらってください。"
+                    + (next.latest.editors.count == 1 ? (SharedVaultError.soleEditor.errorDescription ?? "") : "")
+            }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// この Mac にある、開いている共有用の保管庫のバックアップの名前。新しい順。
+    func sharedBackupNames() -> [String] {
+        guard let vault = sharedVault else { return [] }
+        do { return try SharedVaultStorage(root: sharedKeys.root, vaultID: vault.vaultID).listBackups() } catch {
+            message = error.localizedDescription
+            return []
+        }
+    }
+
+    /// バックアップを自分の鍵で開き、今の履歴の途中の世代であることを確かめて、取り込み元にする。この Mac の記録は変えない。
+    func loadBackup(_ name: String) {
+        guard operationValid(.backups), let editing, let vault = sharedVault else { return }
+        let passphrase = key, keys = sharedKeys, trustStore = sharedTrust, generation = lockRequests
+        let storage = SharedVaultStorage(root: sharedKeys.root, vaultID: vault.vaultID)
+        busy = true
+        busyMessage = "バックアップを確かめています"
+        Task {
+            defer { finishBusy() }
+            do {
+                let backup = try await Task.detached(priority: .userInitiated) { () throws -> SharedVault in
+                    let identity = try keys.identity(of: editing.key, passphrase: passphrase)
+                    let cipher = try storage.readBackup(name)
+                    // 復号用の鍵を入れ替えたあとは、古いバックアップを今の鍵で開けない。
+                    guard let plain = try? VaultCodec.transform(8, cipher, identity) else { throw SharedVaultError.invalidBackup }
+                    let backup = try SharedVault(plain)
+                    try vault.validateBackup(backup)
+                    // 開いている世代が、この Mac の記録と同じであること（ほかの Kagitaba が記録を進めていないこと）。
+                    guard try trustStore.load(vault.vaultID)?.digest == vault.latest.digest else { throw SharedVaultError.recordChanged }
+                    return backup
+                }.value
+                guard lockRequests == generation, sharedOperation == .backups else { return }
+                backupSource = backup
+            } catch {
+                guard lockRequests == generation else { return }
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    /// 取り込みのシートに出す失敗の理由。
+    @Published private(set) var importProblem: String?
+
+    /// 選んだ項目と添付を、新しい ID で今の項目の後ろに足し、今の名簿で新しい世代として保存する。
+    /// 取り込む行の組み立ては大きくなりうるので、メインスレッドの外で行う（そのあいだも自動ロックを受け付ける）。
+    func importFromBackup(_ selections: [ImportSelection]) {
+        guard operationValid(.backups), let source = backupSource, let doc = document, let vault = sharedVault, !selections.isEmpty else { return }
+        let generation = lockRequests
+        importProblem = nil
+        busy = true
+        busyMessage = "項目を取り込んでいます"
+        Task {
+            let result: ImportResult
+            do {
+                result = try await Task.detached(priority: .userInitiated) { () throws -> ImportResult in
+                    let result = try doc.importing(from: source.document, selections: selections)
+                    // 保存する前に、管理用の行と履歴を含めた大きさの見込みを確かめ、選び直せるようにする。
+                    let estimate = try result.document.sharedContent().count + vault.headerLine.count + vault.signedLines.count + 64 * 1024
+                    guard estimate <= 255 * 1024 * 1024 else { throw VaultError.attachmentCapacity }
+                    return result
+                }.value
+            } catch {
+                finishBusy()
+                if lockRequests == generation { importProblem = error.localizedDescription }
+                return
+            }
+            finishBusy()
+            guard lockRequests == generation, sharedOperation == .backups, backupSource?.latest.digest == source.latest.digest,
+                  sharedVault?.latest.digest == vault.latest.digest else { return }
+            endSharedOperation()
+            persistShared(result.document) { next in
+                "バックアップの第\(source.latest.generation)世代から\(result.addedRows.count)件の項目を取り込み、第\(next.latest.generation)世代を保存しました。"
+            }
         }
     }
 
@@ -748,6 +894,7 @@ final class VaultSession: ObservableObject {
         creatingShared = false
         guard createRequest == lockRequests, !busy, !screenLocked, !passphrase.isEmpty, canClose() else { return }
         createRequest = nil
+        do { try SharedMemberInvitation.validateContact(name: name, email: email) } catch { return fail(error) }
         let secret = Data(passphrase.utf8)
         let keys = sharedKeys, signing = sharedSigning, trustStore = sharedTrust, root = sharedKeys.root
         let panel = NSSavePanel()
@@ -1032,6 +1179,7 @@ final class VaultSession: ObservableObject {
     func requestAutoLock() {
         lockRequests += 1
         creatingShared = false
+        endSharedOperation()
         dismissSheet()
         cancelBiometrics()
         clipboard.clear()
@@ -1336,6 +1484,7 @@ final class VaultSession: ObservableObject {
         pendingTrust = nil
         showingMembers = false
         creatingShared = false
+        endSharedOperation()
         version = nil
         dirty = false
         selection = nil

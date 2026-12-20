@@ -4,12 +4,21 @@ import Security
 
 /// 共有用の保管庫（スキーマ 3）の失敗。docs/sharing.md の「信頼」の表の動作に対応する。
 enum SharedVaultError: LocalizedError, Equatable {
+    case invalidBackup
     case format, signature, notMember, noKey, record, typedOnly, recordChanged, staleRecord, readBack, noSigner, soleEditor, backup
+    case rosterChanged, noEditors, memberID, signerChanged, duplicateRecipient, duplicateSigningKey
     case rollback(file: Int, recorded: Int)
     case conflict(generation: Int)
     case otherHistory(generation: Int)
     var errorDescription: String? {
         switch self {
+        case .rosterChanged: return "名簿を編集したときと世代か署名者が違います。保管庫を開き直して、名簿を確かめてください。"
+        case .noEditors: return "名簿には編集者を1人以上残してください。"
+        case .memberID: return "名簿に ID のないメンバーか、同じ ID のメンバーがいます。"
+        case .signerChanged: return "自分を編集者から外したり、自分の復号用の公開鍵を変更したりすることはできません。"
+        case .duplicateRecipient: return "同じ復号用の公開鍵を複数のメンバーに登録できません。"
+        case .duplicateSigningKey: return "同じ署名用の公開鍵を複数の編集者に登録できません。"
+        case .invalidBackup: return "このバックアップは、開いている共有保管庫の履歴に含まれる過去の世代ではありません。"
         case .format: return "共有保管庫の形式が正しくありません。ファイルが壊れているか、Kagitaba 以外で書き換えられています。"
         case .signature: return "共有保管庫の署名を確かめられません。編集者以外が書き換えたおそれがあるので、開きません。"
         case .typedOnly: return "共有保管庫は Touch ID では開けません。自分の鍵のパスフレーズを入力してください。"
@@ -202,7 +211,7 @@ struct SharedVault {
     }
 
     /// 共有用の保管庫に置ける項目と添付は、Kagitaba で追加した形（docs/format.md）に限る。1Password から移した来歴は持ち込ませない。
-    private static func addedInKagitaba(_ line: Data) -> Bool {
+    static func addedInKagitaba(_ line: Data) -> Bool {
         guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let kind = object["kind"] as? String, ["item", "attachment"].contains(kind) else { return false }
         return object["path"] == nil && object["source_base64"] == nil && object["candidate_base64"] == nil
@@ -210,11 +219,14 @@ struct SharedVault {
 }
 
 extension SharedVault {
-    /// 次の世代のファイル（暗号化する前の中身）を組み立てる。名簿と編集者は変えない（変えるのは第4段階）。
+    /// 次の世代のファイル（暗号化する前の中身）を組み立てる。roster を省くと名簿と編集者を引き継ぐ。
     /// content は項目と添付の行（VaultDocument.sharedContent）。sign はメッセージに署名し、r‖s の 64 バイトを返す。
-    func appending(content: Data, signer id: String, sign: (Data) throws -> Data) throws -> Data {
-        try Self.assemble(header: headerLine, signed: signedLines, generation: latest.generation + 1, previous: latest.digest,
-                          signer: id, editors: latest.editors, members: members, content: content, sign: sign)
+    func appending(content: Data, roster: ValidatedRoster? = nil, signer id: String, sign: (Data) throws -> Data) throws -> Data {
+        if let roster, !roster.matches(self, signer: id) { throw SharedVaultError.rosterChanged }
+        guard latest.editors.contains(where: { $0.id == id }) else { throw SharedVaultError.noSigner }
+        return try Self.assemble(header: headerLine, signed: signedLines, generation: latest.generation + 1, previous: latest.digest,
+                                 signer: id, editors: roster?.editors ?? latest.editors, members: roster?.members ?? members,
+                                 content: content, sign: sign)
     }
 
     /// 編集者1人だけの、空の第1世代を組み立てる。editorKey は署名用の公開鍵（X9.63 形式）。

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -509,6 +510,27 @@ func item(data, request []byte) ([]byte, error) {
 	return json.Marshal(row)
 }
 
+// 取り込む行の直下だけを書き換え、指定のない値は RawMessage のまま残す。
+func patchRow(data, patch []byte) ([]byte, error) {
+	// object は閉じ括弧までしか読まないので、後ろに別の値がないことも確かめる。
+	if bytes.ContainsAny(data, "\r\n") || !json.Valid(data) || !json.Valid(patch) {
+		return nil, invalid
+	}
+	row, err := object(data)
+	if err != nil {
+		return nil, err
+	}
+	if kind, _ := stringOf(row, "kind"); kind != "item" && kind != "attachment" {
+		return nil, invalid
+	}
+	changes, err := object(patch)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(row, changes)
+	return json.Marshal(row)
+}
+
 // JSON の元バイト列で先に上限を検査し、巨大な Base64 文字列を別途確保しない。
 type attachmentBytes struct {
 	maxBytes int
@@ -578,6 +600,8 @@ func KTTransform(op C.int, input *C.uint8_t, n C.size_t, arg *C.uint8_t, m C.siz
 		result, err = encryptTo(a, b)
 	case 8:
 		result, err = decryptWith(a, b)
+	case 9:
+		result, err = patchRow(a, b)
 	default:
 		return 1
 	}

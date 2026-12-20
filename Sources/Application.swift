@@ -79,6 +79,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         file.addItem(shared)
         command("自分の鍵を管理…", #selector(showSharedKeys), "", in: shared.submenu!)
         command("メンバーを確認…", #selector(showMembers), "", in: shared.submenu!)
+        command("メンバーを変更…", #selector(changeMembers), "", in: shared.submenu!)
+        command("バックアップから項目を取り込む…", #selector(importFromBackup), "", in: shared.submenu!)
         command("共有保管庫を作る…", #selector(createSharedVault), "", in: shared.submenu!)
         command("作業控えを書き出す…", #selector(saveWorkingCopy), "", in: shared.submenu!)
         // 「項目を追加」は種類を選ぶ下位メニュー。⌘N はログイン。
@@ -336,6 +338,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.state = browserLink.running ? .on : .off
             return !session.sheetOpen
         }
+        if item.action == #selector(changeMembers) || item.action == #selector(importFromBackup) { return session.canChangeShared }
         if item.action == #selector(createSharedVault) { return session.canCreateShared }
         if item.action == #selector(saveWorkingCopy) { return session.canSaveWorkingCopy }
         if item.action == #selector(showMembers) { return session.shared != nil && !session.screenLocked && !session.sheetOpen }
@@ -463,6 +466,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     /// 「メンバーを確認…」。開いている共有用の保管庫の名簿を出す。
     @objc func showMembers() { session.showingMembers = true }
+    /// 「メンバーを変更…」。未保存の編集があるときは使えない。
+    @objc func changeMembers() { session.beginSharedOperation(.members) }
+    /// 「バックアップから項目を取り込む…」。未保存の編集があるときは使えない。
+    @objc func importFromBackup() { session.beginSharedOperation(.backups) }
     /// 「共有保管庫を作る…」。鍵と名前を選ぶシートを出す。
     @objc func createSharedVault() { session.beginCreateShared() }
     /// 「作業控えを書き出す…」。保存できなかった共有保管庫の編集を、この Mac に残す。

@@ -96,6 +96,16 @@ struct VaultView: View {
         .sheet(isPresented: Binding(get: { session.pendingTrust != nil }, set: { if !$0 { session.rejectTrust() } })) {
             TrustView(session: session)
         }
+        .sheet(isPresented: Binding(get: { session.sharedOperation == .members && !session.screenLocked },
+                                    set: { if !$0 { session.endSharedOperation() } })) {
+            if let roster = session.rosterForEditing(), let me = session.sharedMemberID {
+                SharedMembersEditView(session: session, roster: roster, me: me)
+            }
+        }
+        .sheet(isPresented: Binding(get: { session.sharedOperation == .backups && !session.screenLocked },
+                                    set: { if !$0 { session.endSharedOperation() } })) {
+            SharedBackupImportView(session: session)
+        }
         .sheet(isPresented: Binding(get: { session.creatingShared && !session.screenLocked }, set: { if !$0 { session.cancelCreateShared() } })) {
             CreateSharedView(session: session)
         }

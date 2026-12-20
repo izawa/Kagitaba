@@ -358,6 +358,10 @@ struct VaultDocument {
         guard !adding.isEmpty else { return }
         let size = Self.serializedSize(lines) + adding.reduce(0) { $0 + $1.line.count + 1 }
             - removing.reduce(0) { $0 + lines[$1].count + 1 }
+        try Self.checkAttachmentCapacity(size)
+    }
+
+    private static func checkAttachmentCapacity(_ size: Int) throws {
         guard size <= 255 * 1024 * 1024 else { throw VaultError.attachmentCapacity }
     }
 
@@ -440,6 +444,55 @@ struct VaultDocument {
     }
 }
 
+extension VaultDocument {
+    /// 選んだ項目と添付だけを、新しい識別子で summary の直前に加える。
+    func importing(from source: VaultDocument, selections: [ImportSelection]) throws -> ImportResult {
+        let items = Dictionary(uniqueKeysWithValues: source.entries.map { ($0.id, $0) })
+        guard !selections.isEmpty, Set(selections.map(\.itemRow)).count == selections.count else {
+            throw SharedVaultError.invalidBackup
+        }
+        var ids = ImportIDs()
+        try ids.reserve(lines)
+        try ids.reserve(source.lines)
+        var additions: [Data] = []
+        var addedRows: [Int] = []
+        var children: [Int: [Int]] = [:]
+        var nextRow: Int { lines.count - 1 + additions.count }
+
+        func copy(_ row: Int, patch: [String: Any]) throws -> Data {
+            let line = source.lines[row]
+            guard SharedVault.addedInKagitaba(line) else { throw SharedVaultError.format }
+            return try VaultCodec.transform(9, line, JSONSerialization.data(withJSONObject: patch))
+        }
+
+        for selection in selections {
+            guard let item = items[selection.itemRow] else { throw SharedVaultError.invalidBackup }
+            let selected = try selection.attachments(in: source)
+            let parent = ids.next()
+            let row = nextRow
+            var patch: [String: Any] = ["id": parent]
+            if item.deleted { patch["deleted"] = false }
+            addedRows.append(row)
+            additions.append(try copy(item.id, patch: patch))
+            for attachment in selected {
+                guard let data = try? VaultCodec.transform(4, source.lines[attachment.id]) else { throw VaultError.attachmentData }
+                guard data.count <= AttachmentFile.limit else { throw VaultError.attachmentLimit }
+                children[row, default: []].append(nextRow)
+                additions.append(try copy(attachment.id, patch: ["id": ids.next(), "parent_candidate": parent]))
+            }
+        }
+        let count = additions.count - addedRows.count
+        if count > 0 { try Self.checkAttachmentCapacity(Self.serializedSize(lines) + Self.serializedSize(additions)) }
+        var document = self
+        try document.rebuild(removing: [], adding: additions)
+        guard document.entries.count == entries.count + addedRows.count, document.attachments == attachments + count,
+              addedRows.allSatisfy({ (document.linkedAttachments[$0] ?? []).map(\.id) == (children[$0] ?? []) }) else {
+            throw SharedVaultError.format
+        }
+        return ImportResult(document: document, addedRows: addedRows, attachmentCount: count)
+    }
+}
+
 // 同じロックを使うアプリ間では、同じ世代への同時保存は一度だけ成功する。
 enum VaultFile {
     static func read(_ url: URL) throws -> Data {
@@ -515,9 +568,11 @@ enum VaultFile {
             let lock = try lockFolder(fd, failure: .backup)
             defer { close(lock) }
             try check()
-            let outcome = try save(encrypted, in: dir, name: name, expected: expected,
-                                   prefix: sharedPrefix + vaultID + "-", lockedBackups: fd)
-            if outcome.synced { try commit(read(at: dir, name: name)) }
+            let prefix = sharedPrefix + vaultID + "-"
+            var outcome = try save(encrypted, in: dir, name: name, expected: expected, prefix: prefix, lockedBackups: fd)
+            guard outcome.synced else { return outcome }
+            try commit(read(at: dir, name: name))
+            if expected != nil { outcome.backupsLeft = !prune(fd, keeping: backupGenerations, prefix: prefix) }
             return outcome
         }
     }
@@ -566,6 +621,8 @@ enum VaultFile {
         guard renameat(dir, tmp, dir, name) == 0 else { throw VaultError.write }
         // 新しい本体を同期できなかったときは、戻れるように古い世代を消さない。
         guard fsync(dir) == 0 else { return Outcome(synced: false, backupsLeft: purgeBackups) }
+        // 共有用では読み戻しや記録の更新に失敗しても取り込み元を残す。呼び出し側で成功後に整理する。
+        if lockedBackups != nil { return Outcome() }
         let pruned = backups >= 0 ? prune(backups, keeping: purgeBackups ? 0 : backupGenerations, prefix: prefix) : reachable
         // バックアップをすべて消すときは、保管庫のフォルダに残った一時ファイルも消せたかを含める。
         return Outcome(synced: true, backupsLeft: !pruned || (purgeBackups && !swept))

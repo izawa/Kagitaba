@@ -22,13 +22,33 @@ struct SharedVaultStorage: Sendable {
 
     /// 保存（writeShared）と同じロックを取って body を実行する。この Mac の記録の読み書きを、別の Kagitaba の保存と重ねない。
     func locked<T>(_ body: () throws -> T) throws -> T {
+        try withLockedBackups { _ in try body() }
+    }
+
+    private func withLockedBackups<T>(_ body: (Int32) throws -> T) throws -> T {
         try prepare()
         let fd = open(backups.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw VaultError.backup }
         defer { close(fd) }
         let lock = try VaultFile.lockFolder(fd, failure: .backup)
         defer { close(lock) }
-        return try body()
+        return try body(fd)
+    }
+
+    /// 保存日時が同じ秒なら、番号が大きいものから順に返す。
+    func listBackups() throws -> [String] {
+        try withLockedBackups { fd in
+            guard let names = VaultFile.backupNames(in: fd) else { throw VaultError.unreadable }
+            return names.reversed()
+        }
+    }
+
+    func readBackup(_ name: String) throws -> Data {
+        try withLockedBackups { fd in
+            // 一覧を表示したあとに古い世代が消えることがある。選択時にも同じフォルダで確かめる。
+            guard VaultFile.backupNames(in: fd)?.contains(name) == true else { throw VaultError.unreadable }
+            return try VaultFile.read(at: fd, name: name)
+        }
     }
 
     /// url が、この Mac だけで使うフォルダ（バックアップや作業控え）の中にあるか。

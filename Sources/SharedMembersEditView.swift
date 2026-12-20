@@ -1,0 +1,214 @@
+import SwiftUI
+
+/// 「メンバーを変更…」。追加、削除、役割の変更、公開鍵の入れ替えを下書きにまとめ、確定すると新しい世代として保存する。
+/// 公開鍵を名簿に入れるときは、本人と別の経路で指紋を照らし合わせたことを確かめる（docs/sharing.md の「鍵」）。
+struct SharedMembersEditView: View {
+    @ObservedObject var session: VaultSession
+    let original: SharedRoster
+    let me: String
+    @State private var roster: SharedRoster
+    /// 入れ替えの対象のメンバーの ID。nil なら追加。
+    @State private var target: String?
+    @State private var pasting = false
+    @State private var stopped = false
+    @State private var problem: String?
+
+    init(session: VaultSession, roster: SharedRoster, me: String) {
+        self.session = session
+        original = roster
+        self.me = me
+        _roster = State(initialValue: roster)
+    }
+
+    private var before: [String: SharedRoster.Member] { Dictionary(uniqueKeysWithValues: original.members.map { ($0.id, $0) }) }
+    private var otherEditors: Bool { original.members.contains { $0.isEditor && $0.id != me } }
+    private var removing: Bool { original.members.contains { member in !roster.members.contains { $0.id == member.id } } }
+
+    /// 変更の一覧。確定の前に見せる。
+    private var changes: [String] {
+        let after = Dictionary(uniqueKeysWithValues: roster.members.map { ($0.id, $0) })
+        var lines: [String] = []
+        for member in roster.members {
+            guard let old = before[member.id] else { lines.append("追加　\(member.name)（\(role(member))）"); continue }
+            if old.name != member.name || old.email != member.email { lines.append("名札　\(old.name) → \(member.name)（\(member.email)）") }
+            if old.isEditor != member.isEditor { lines.append("役割　\(member.name)（\(role(old)) → \(role(member))）") }
+            if old.recipient != member.recipient { lines.append("鍵　　\(member.name)（復号用の公開鍵）") }
+            if old.isEditor && member.isEditor && old.signingKey != member.signingKey { lines.append("鍵　　\(member.name)（署名用の公開鍵）") }
+        }
+        for old in original.members where after[old.id] == nil { lines.append("削除　\(old.name)（\(role(old))）") }
+        return lines
+    }
+
+    private func role(_ member: SharedRoster.Member) -> String { member.isEditor ? "編集者" : "閲覧者" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("メンバーを変更").font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(roster.members) { member in row(member) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 240)
+            Button("メンバーを足す…") { target = nil; pasting = true }
+            let changes = changes
+            if !changes.isEmpty {
+                Text("変更の内容").bold()
+                Text(changes.joined(separator: "\n")).font(.callout.monospaced()).fixedSize(horizontal: false, vertical: true)
+                let editors = roster.members.filter(\.isEditor).count
+                Text("変更のあとは、編集者\(editors)人、閲覧者\(roster.members.count - editors)人になります。").font(.callout)
+                if editors == 1, let warning = SharedVaultError.soleEditor.errorDescription { Text(warning).font(.callout) }
+                if removing {
+                    Text("外したメンバーは、外す前に控えた保管庫を開けます。Dropbox の共有を取り消し、共有していたサービスのパスワードを変えてください。")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                Text("同期が終わっていない Mac で保存すると、変更の前の名簿で暗号化されることがあります。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if otherEditors {
+                    Toggle("ほかの編集者に保存を止めてもらい、同期が終わったことを確かめた", isOn: $stopped)
+                }
+            }
+            if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("キャンセル") { session.endSharedOperation() }.keyboardShortcut(.cancelAction)
+                Button("確定して保存") { problem = session.commitRoster(roster) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(changes.isEmpty || (otherEditors && !stopped) || session.busy)
+            }
+        }
+        .padding(24).frame(width: 600)
+        .sheet(isPresented: $pasting) {
+            InvitationView(member: target.flatMap { id in roster.members.first { $0.id == id } }) { invitation, name, email, editor in
+                pasting = false
+                apply(invitation, name: name, email: email, editor: editor)
+            } cancel: { pasting = false }
+        }
+    }
+
+    private func row(_ member: SharedRoster.Member) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                TextField("名前", text: binding(member.id, \.name)).frame(width: 180)
+                TextField("メールアドレス", text: binding(member.id, \.email))
+                Text(role(member) + (member.id == me ? "・あなた" : "")).font(.callout)
+            }.textFieldStyle(.roundedBorder)
+            Text("復号用の指紋 " + SharedKey(recipient: member.recipient).displayFingerprint)
+                .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            if let key = member.signingKey {
+                Text("署名用の指紋 " + SharedSigner.displayFingerprint(key))
+                    .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack {
+                Button("鍵を入れ替える…") { target = member.id; pasting = true }
+                if member.id != me {
+                    if member.isEditor { Button("閲覧者にする") { update(member.id) { $0.signingKey = nil } } }
+                    Button("外す") { roster.remove(id: member.id) }
+                }
+            }.controlSize(.small)
+        }
+    }
+
+    private func binding(_ id: String, _ path: WritableKeyPath<SharedRoster.Member, String>) -> Binding<String> {
+        Binding(get: { roster.members.first { $0.id == id }?[keyPath: path] ?? "" },
+                set: { value in update(id) { $0[keyPath: path] = value } })
+    }
+
+    private func update(_ id: String, _ change: (inout SharedRoster.Member) -> Void) {
+        guard let index = roster.members.firstIndex(where: { $0.id == id }) else { return }
+        change(&roster.members[index])
+    }
+
+    private func apply(_ invitation: SharedMemberInvitation, name: String, email: String, editor: Bool) {
+        problem = nil
+        let key = editor ? invitation.signingKey : nil
+        if let target {
+            update(target) {
+                $0.recipient = invitation.recipient
+                $0.signingKey = key
+            }
+        } else {
+            _ = roster.add(name: name, email: email, recipient: invitation.recipient, signingKey: key)
+        }
+    }
+}
+
+/// メンバーの文字列を貼り、指紋を本人と照らし合わせる。member を渡すと、そのメンバーの鍵の入れ替えになる。
+private struct InvitationView: View {
+    let member: SharedRoster.Member?
+    let done: (SharedMemberInvitation, String, String, Bool) -> Void
+    let cancel: () -> Void
+    @State private var text = ""
+    @State private var name = ""
+    @State private var email = ""
+    @State private var editor = false
+    /// 指紋を照らし合わせた公開鍵。照らし合わせたときと今の鍵が同じときだけ、確かめたものとして扱う。
+    @State private var checkedRecipient: String?
+    @State private var checkedSigning: Data?
+
+    private var parsed: Result<SharedMemberInvitation, Error>? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return Result { try SharedMemberInvitation.parse(text) }
+    }
+
+    private func checked<T: Equatable>(_ stored: Binding<T?>, _ value: T) -> Binding<Bool> {
+        Binding(get: { stored.wrappedValue == value }, set: { stored.wrappedValue = $0 ? value : nil })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(member.map { "\($0.name) の鍵を入れ替える" } ?? "メンバーを足す").font(.headline)
+            Text("本人から受け取った文字列（「自分の鍵を管理…」でコピーしたもの）を貼ってください。")
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("メンバーの文字列", text: $text, axis: .vertical).lineLimit(3...5)
+                .onChange(of: text) { _ in checkedRecipient = nil; checkedSigning = nil; editor = member?.isEditor ?? false; prefill() }
+            switch parsed {
+            case .failure(let error)?:
+                Text(error.localizedDescription).font(.callout).foregroundStyle(.red)
+            case .success(let invitation)?:
+                if member == nil {
+                    Form {
+                        TextField("名前", text: $name)
+                        TextField("メールアドレス", text: $email)
+                    }
+                }
+                Text("本人の「自分の鍵を管理…」に出る指紋と、対面か通話で照らし合わせてください。").font(.callout)
+                Text("復号用の指紋 " + SharedKey(recipient: invitation.recipient).displayFingerprint).font(.callout.monospaced()).textSelection(.enabled)
+                Toggle("復号用の指紋が本人の表示と一致した", isOn: checked($checkedRecipient, invitation.recipient))
+                if let key = invitation.signingKey {
+                    Text("署名用の指紋 " + SharedSigner.displayFingerprint(key)).font(.callout.monospaced()).textSelection(.enabled)
+                    Toggle("編集者にする", isOn: $editor)
+                    if editor { Toggle("署名用の指紋が本人の表示と一致した", isOn: checked($checkedSigning, key)) }
+                } else if member?.isEditor == true {
+                    Text("この文字列には署名用の公開鍵がないので、入れ替えると閲覧者になります。").font(.callout)
+                }
+            case nil:
+                EmptyView()
+            }
+            HStack {
+                Spacer()
+                Button("キャンセル", action: cancel).keyboardShortcut(.cancelAction)
+                Button(member == nil ? "名簿に足す" : "入れ替える") {
+                    if ready, case .success(let invitation)? = parsed { done(invitation, name, email, editor && invitation.signingKey != nil) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!ready)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .padding(24).frame(width: 560)
+        .onAppear { editor = member?.isEditor ?? false }
+    }
+
+    private var ready: Bool {
+        guard case .success(let invitation)? = parsed, checkedRecipient == invitation.recipient,
+              !(editor && invitation.signingKey != nil) || checkedSigning == invitation.signingKey else { return false }
+        return member != nil || !name.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// 文字列に名前とメールアドレスがあれば、入力欄に入れる。
+    private func prefill() {
+        guard member == nil, case .success(let invitation)? = parsed else { return }
+        if let value = invitation.name { name = value }
+        if let value = invitation.email { email = value }
+    }
+}

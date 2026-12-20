@@ -42,6 +42,14 @@ struct SharedKey: Identifiable, Hashable, Sendable {
         return text.hasPrefix("age1") && text.utf8.count == 62 && text.utf8.dropFirst(4).allSatisfy(bech32.contains)
     }
 
+    /// 保存時と同じ方法で短いデータを暗号化し、チェックサムも確かめる。
+    static func validateRecipient(_ text: String) throws {
+        if text.hasPrefix("AGE-SECRET-KEY-") { throw SharedKeyError.secret }
+        guard isRecipient(text), (try? VaultCodec.transform(7, Data([0]), Data(text.utf8))) != nil else {
+            throw SharedKeyError.recipient
+        }
+    }
+
     /// 指紋。公開鍵の文字列（age1…）の UTF-8 のバイト列の SHA-256 を、16進数の小文字で書いたもの。
     var fingerprint: String { SharedFingerprint.hex(Data(recipient.utf8)) }
 
@@ -56,16 +64,78 @@ struct SharedKey: Identifiable, Hashable, Sendable {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let member = Member(format: "kagitaba-member-1", name: name, email: email, recipient: recipient, signing_key: signingKey)
+        let member = Member(format: SharedMemberInvitation.format, name: name, email: email, recipient: recipient, signing_key: signingKey)
         let data = (try? encoder.encode(member)) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
 }
 
+/// メンバーから受け取る文字列。ID と役割は受け取らず、名簿を編集するときに決める。
+struct SharedMemberInvitation: Equatable, Sendable {
+    fileprivate static let format = "kagitaba-member-1"
+    let name: String?
+    let email: String?
+    let recipient: String
+    let signingKey: Data?
+
+    static func parse(_ text: String) throws -> Self {
+        guard text.utf8.count <= 8 * 1024 else { throw SharedKeyError.tooLong }
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // age-keygen の出力には秘密鍵の前に注釈が付く。
+        if line.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix("AGE-SECRET-KEY-") }) {
+            throw SharedKeyError.secret
+        }
+        guard isSingleLine(line) else { throw SharedKeyError.invitation }
+        if line.hasPrefix("age1") {
+            try SharedKey.validateRecipient(line)
+            return Self(name: nil, email: nil, recipient: line, signingKey: nil)
+        }
+        guard let fields = try? JSONDecoder().decode([String: String].self, from: Data(line.utf8)),
+              Set(fields.keys).isSubset(of: ["format", "name", "email", "recipient", "signing_key"]),
+              fields["format"] == format, let name = fields["name"],
+              let email = fields["email"], let recipient = fields["recipient"] else { throw SharedKeyError.invitation }
+        try validateContact(name: name, email: email)
+        try SharedKey.validateRecipient(recipient)
+        let key = try fields["signing_key"].map { encoded in
+            guard let raw = Data(base64Encoded: encoded), raw.base64EncodedString() == encoded else {
+                throw SharedKeyError.signingKey
+            }
+            try validateSigningKey(raw)
+            return raw
+        }
+        return Self(name: name, email: email, recipient: recipient, signingKey: key)
+    }
+
+    static func validateContact(name: String, email: String) throws {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.count <= 128, isSingleLine(name)
+        else { throw SharedKeyError.name }
+        guard email.count <= 320, isSingleLine(email) else { throw SharedKeyError.email }
+    }
+
+    static func validateSigningKey(_ raw: Data) throws {
+        guard raw.count == 65, let key = try? P256.Signing.PublicKey(x963Representation: raw),
+              key.x963Representation == raw else { throw SharedKeyError.signingKey }
+    }
+
+    private static func isSingleLine(_ text: String) -> Bool {
+        !text.unicodeScalars.contains {
+            $0.properties.generalCategory == .control || $0.properties.isBidiControl || CharacterSet.newlines.contains($0)
+        }
+    }
+}
+
 enum SharedKeyError: LocalizedError {
     case directory, format, existing
+    case invitation, tooLong, name, email, secret, recipient, signingKey
     var errorDescription: String? {
         switch self {
+        case .invitation: return "メンバーの文字列を読み取れません。Kagitaba でコピーした文字列か、公開鍵（age1…）を1人分だけ貼り付けてください。"
+        case .tooLong: return "メンバーの文字列が 8 KiB を超えています。"
+        case .name: return "名前を1〜128文字で入力してください。空白だけの名前や、改行、制御文字は使えません。"
+        case .email: return "メールアドレスを320文字以内で入力してください。改行や制御文字は使えません。"
+        case .secret: return "秘密鍵が貼り付けられました。秘密鍵は人に渡さず、公開鍵（age1…）を貼り付けてください。"
+        case .recipient: return "復号用の公開鍵が正しくありません。公開鍵（age1…）を確かめてください。"
+        case .signingKey: return "署名用の公開鍵が正しくありません。編集者として参加するための文字列を確かめてください。"
         case .directory: return "鍵のフォルダ（~/Library/Application Support/Kagitaba/Shared/Keys）が、自分だけが使えるフォルダになっていません。"
         case .format: return "このファイルには、復号用の鍵（AGE-SECRET-KEY-1…）が1つだけ入っていません。"
         case .existing: return "同じ公開鍵の鍵のファイルが鍵のフォルダにありますが、このパスフレーズで開けないか、中身が違います。鍵のフォルダのファイルを別の場所に移してから、読み込み直してください。"
