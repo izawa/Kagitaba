@@ -275,6 +275,7 @@ private struct MembersView: View {
             Text("第\(shared.generation)世代。新しいメンバーが初めて開くときは、次の確認用の文字列を対面か通話で伝えてください。")
                 .fixedSize(horizontal: false, vertical: true)
             Text(shared.confirmation).font(.body.monospaced()).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             ScrollView {

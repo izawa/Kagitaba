@@ -80,14 +80,15 @@ struct SharedKeysView: View {
                 ScrollView {
                     VStack { ForEach(model.keys) { key in keyRow(key) } }
                 }
+                .scrollIndicators(.visible)
                 .frame(height: 320)
             }
             Form {
                 TextField("名前", text: $model.name)
                 TextField("メールアドレス", text: $model.email)
             }
-            Text("閲覧者として参加するには「公開鍵をコピー」を押してください。名前、メールアドレス、復号用の公開鍵がコピーされます。編集者用の文字列には署名用の公開鍵も含まれます。")
-                .font(.callout).foregroundStyle(.secondary)
+            Text("閲覧者として参加するには「公開鍵をコピー」を押してください。名前、メールアドレス、復号用の公開鍵がコピーされます。編集者用の文字列には署名用の公開鍵も含まれます。名前とメールアドレスは、この Mac に1組だけ保存され、どの鍵の文字列にも使われます。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let message = model.message {
                 Text(message).font(.callout).fixedSize(horizontal: false, vertical: true)
             }

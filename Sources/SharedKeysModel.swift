@@ -198,7 +198,11 @@ final class SharedKeysModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 try onSuccess()
                 message = done
-            } catch { message = error.localizedDescription }
+            } catch {
+                // 鍵のパスフレーズの誤りは、アーカイブ用の文言ではなく鍵の文言で知らせる。
+                if case VaultError.unlock = error { message = RegistrationError.verification.localizedDescription }
+                else { message = error.localizedDescription }
+            }
             refresh()
         }
     }

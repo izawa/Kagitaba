@@ -7,11 +7,12 @@ struct SharedMembersEditView: View {
     let original: SharedRoster
     let me: String
     @State private var roster: SharedRoster
-    /// 入れ替えの対象のメンバーの ID。nil なら追加。
-    @State private var target: String?
-    @State private var pasting = false
+    /// 文字列を貼るシート。sheet(item:) で開き、開いた時点の対象をシートに渡す（sheet(isPresented:) では対象が古いまま開くことがある）。
+    @State private var pasting: Pasting?
     @State private var stopped = false
     @State private var problem: String?
+    /// 開いた直後に最初の名前の欄が選択され、そのまま入力で書き換わらないように、フォーカスを外して開く。
+    @FocusState private var focused: String?
 
     init(session: VaultSession, roster: SharedRoster, me: String) {
         self.session = session
@@ -49,7 +50,7 @@ struct SharedMembersEditView: View {
                     ForEach(roster.members) { member in row(member) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 240)
-            Button("メンバーを足す…") { target = nil; pasting = true }
+            Button("メンバーを足す…") { pasting = .add }
             let changes = changes
             if !changes.isEmpty {
                 Text("変更の内容").bold()
@@ -77,11 +78,12 @@ struct SharedMembersEditView: View {
             }
         }
         .padding(24).frame(width: 600)
-        .sheet(isPresented: $pasting) {
-            InvitationView(member: target.flatMap { id in roster.members.first { $0.id == id } }) { invitation, name, email, editor in
-                pasting = false
-                apply(invitation, name: name, email: email, editor: editor)
-            } cancel: { pasting = false }
+        .onAppear { DispatchQueue.main.async { focused = nil } }
+        .sheet(item: $pasting) { pasting in
+            InvitationView(member: pasting.target.flatMap { id in roster.members.first { $0.id == id } }) { invitation, name, email, editor in
+                self.pasting = nil
+                apply(invitation, target: pasting.target, name: name, email: email, editor: editor)
+            } cancel: { self.pasting = nil }
         }
     }
 
@@ -89,7 +91,9 @@ struct SharedMembersEditView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 TextField("名前", text: binding(member.id, \.name)).frame(width: 180)
+                    .focused($focused, equals: "name:" + member.id)
                 TextField("メールアドレス", text: binding(member.id, \.email))
+                    .focused($focused, equals: "email:" + member.id)
                 Text(role(member) + (member.id == me ? "・あなた" : "")).font(.callout)
             }.textFieldStyle(.roundedBorder)
             Text("復号用の指紋 " + SharedKey(recipient: member.recipient).displayFingerprint)
@@ -99,7 +103,7 @@ struct SharedMembersEditView: View {
                     .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             }
             HStack {
-                Button("鍵を入れ替える…") { target = member.id; pasting = true }
+                Button("鍵を入れ替える…") { pasting = .replace(member.id) }
                 if member.id != me {
                     if member.isEditor { Button("閲覧者にする") { update(member.id) { $0.signingKey = nil } } }
                     Button("外す") { roster.remove(id: member.id) }
@@ -118,7 +122,7 @@ struct SharedMembersEditView: View {
         change(&roster.members[index])
     }
 
-    private func apply(_ invitation: SharedMemberInvitation, name: String, email: String, editor: Bool) {
+    private func apply(_ invitation: SharedMemberInvitation, target: String?, name: String, email: String, editor: Bool) {
         problem = nil
         let key = editor ? invitation.signingKey : nil
         if let target {
@@ -130,6 +134,15 @@ struct SharedMembersEditView: View {
             _ = roster.add(name: name, email: email, recipient: invitation.recipient, signingKey: key)
         }
     }
+}
+
+/// 貼るシートの用途。メンバーの追加か、指定したメンバーの鍵の入れ替え。
+private enum Pasting: Identifiable {
+    case add
+    case replace(String)
+
+    var target: String? { if case .replace(let id) = self { return id } else { return nil } }
+    var id: String { target.map { "replace:" + $0 } ?? "add" }
 }
 
 /// メンバーの文字列を貼り、指紋を本人と照らし合わせる。member を渡すと、そのメンバーの鍵の入れ替えになる。

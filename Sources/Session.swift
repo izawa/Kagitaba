@@ -921,7 +921,11 @@ final class VaultSession: ObservableObject {
                 personalSource = PersonalImportSource(url: target, document: document)
             } catch {
                 guard lockRequests == generation, sharedOperation == .personal else { return }
-                importProblem = error.localizedDescription
+                if case VaultError.unlock = error {
+                    importProblem = "復号できません。個人用の保管庫のパスフレーズとファイルを確認してください。"
+                } else {
+                    importProblem = error.localizedDescription
+                }
             }
         }
     }
@@ -1001,6 +1005,7 @@ final class VaultSession: ObservableObject {
         lock()
         url = target
         selectedShared = true
+        refreshEnrollmentState()
         let generation = lockRequests
         busy = true
         busyMessage = "共有保管庫を作っています"
