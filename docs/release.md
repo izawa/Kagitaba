@@ -6,6 +6,8 @@
 
 - 画面のある Mac。dmg のウインドウの見た目を Finder に設定させるので、初回は「Finder を操作しようとしています」の許可を求められる。
 - ログインキーチェーンに置いた Developer ID Application の証明書と秘密鍵。既定は `Developer ID Application: Yukimitsu Izawa (FJYY683YHH)` で、ほかのものは環境変数 `SIGN_IDENTITY` で渡す。
+  - この証明書の有効期限は 2027-12-10 である。期限を過ぎると新しい署名ができなくなるので、その前に Apple Developer のサイトで Developer ID Application の証明書を発行し直す。期限の前に署名した配布物は、時刻印を付けているので、期限のあとも開ける。
+  - 秘密鍵の控えは、キーチェーンアクセスの「自分の証明書」から p12 に書き出して作る。書き出した p12 は、`openssl pkcs12 -in <p12> -info -nokeys -noout -legacy` の出力に `Shrouded Keybag` の行があれば、秘密鍵を含んでいる。
 - `xcrun notarytool store-credentials` で保存した公証の認証情報。既定のプロファイル名は `developer-id-notary` で、ほかのものは環境変数 `NOTARY_PROFILE` で渡す。
   - 認証の方式は App 用パスワードである。プロファイルには Apple ID、チーム ID、App 用パスワードの 3 つが入り、ログインキーチェーンの `com.apple.gke.notary.tool` に保存される。App Store Connect の API キー（.p8）は使っていない。
   - この認証情報の控えは要らない。作り直すには、account.apple.com の「サインインとセキュリティ」で App 用パスワードを新しく作り、`xcrun notarytool store-credentials developer-id-notary --apple-id <Apple ID> --team-id FJYY683YHH` を実行する。パスワードは、コマンドが尋ねたときに入力する。引数で渡すと、シェルの履歴に残る。古いパスワードは同じページで失効する。
