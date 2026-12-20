@@ -17,6 +17,7 @@
       <p class="name"><img src="/icon.svg" alt="" width="52" height="52">Kagitaba</p>
       <p class="lead">Mac のためのパスワード保管庫。保管庫は、あなたの Mac に置く一つの暗号化されたファイルです。</p>
       <p>クラウドのアカウントは要りません。Kagitaba がインターネットに接続するのは、「アップデートを確認…」を選んだときだけです。パスワードもメモも添付も、あなたが選んだ場所の保管庫とそのバックアップに、暗号化して置きます。</p>
+      <p>家族やチームとも、保管庫を共有できます。共有にも、Kagitaba 専用のクラウドやサーバーは要りません。Dropbox など、メンバーがすでに使っている同期フォルダに、共有保管庫のファイルを置くだけです。</p>
       <p class="status">Apple シリコンの Mac（macOS 14 以降）向けに、オープンソースで無償で配布しています。<a href="https://github.com/izawa/Kagitaba/releases/latest">GitHub の Releases</a> から dmg を入手できます。Chrome の拡張機能は <a href="https://chromewebstore.google.com/detail/iemkalfkngljmdfljdibijolbfoekhhl">Chrome ウェブストア</a>から入れられます。</p>
     </div>
   </div>
@@ -29,6 +30,8 @@
     <dl class="features">
       <dt>手元に置く</dt>
       <dd>保管庫は age 形式で暗号化した一つのファイルです。ほかの Mac で使いたいときは、好きな方法でファイルを運べます。上書きで保存するたびに、保存する前のファイルをバックアップとして残します。</dd>
+      <dt>クラウドに預けずに共有する</dt>
+      <dd>共有保管庫は、メンバー全員の公開鍵で暗号化した一つの age ファイルです。Dropbox などの同期フォルダに置いて共有し、Kagitaba の開発者が運営するサーバーは使いません。標準の age 形式なので、Windows や Linux のメンバーも age コマンドで中身を読めます。Kagitaba で保存できるのは、名簿で編集者に決めたメンバーだけです。保存のたびに編集者の署名が付けられ、Kagitaba で開くときに確かめられます。編集者でない人が書き換えたファイルや、その Mac で前に開いた世代より古い世代に差し戻されたファイルは、開くときに見つかります。ファイルそのものの上書きや削除は、同期フォルダの権限で防いでください。個人用の保管庫から、共有したい項目だけを選んでコピーできます。</dd>
       <dt>1Password の古い保管庫から移る</dt>
       <dd>古い 1Password の保管庫（.agilekeychain）を、付属の取り込みコマンドで読み出して移せます。もちろん、空の保管庫から始めることもできます。</dd>
       <dt>ファイルを添付する</dt>

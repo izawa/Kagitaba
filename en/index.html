@@ -17,6 +17,7 @@
       <p class="name"><img src="/icon.svg" alt="" width="52" height="52"><span><span lang="ja">鍵束</span>, a ring of keys</span></p>
       <p class="lead">A password vault for your Mac. Your vault is a single encrypted file that you keep on your Mac.</p>
       <p>No cloud account. Kagitaba connects to the internet only when you choose “アップデートを確認…” (Check for Updates). Your passwords, notes and attachments are kept encrypted in your vault and its backups, in the place you choose.</p>
+      <p>You can share a vault with your family or team, too. Sharing needs no Kagitaba cloud or server either: put the shared vault file in a sync folder your members already use, such as Dropbox.</p>
       <p class="status">Free and open source, for Apple silicon Macs running macOS 14 or later. Download the dmg from <a href="https://github.com/izawa/Kagitaba/releases/latest">GitHub Releases</a>, and add the Chrome extension from the <a href="https://chromewebstore.google.com/detail/iemkalfkngljmdfljdibijolbfoekhhl">Chrome Web Store</a>. The app and the extension are in Japanese only.</p>
     </div>
   </div>
@@ -29,6 +30,8 @@
     <dl class="features">
       <dt>Keeps your vault with you</dt>
       <dd>Your vault is one file encrypted in the age format. To use it on another Mac, move the file however you like. Each time you save over it, the previous version is kept as a backup.</dd>
+      <dt>Shares without handing your vault to a cloud</dt>
+      <dd>A shared vault is one age file encrypted to every member's public key. You share it through a sync folder such as Dropbox; no server run by the Kagitaba developer is involved. Because it is a standard age file, members on Windows or Linux can read it with the age command. Only members you list as editors can save it in Kagitaba. Each save is signed by the editor, and Kagitaba checks the signature when it opens the vault, so it catches a file rewritten by someone who is not an editor, or rolled back to a generation older than the one that Mac last opened. To keep the file itself from being overwritten or deleted, use the sync folder's permissions. You can copy just the items you want to share from a personal vault.</dd>
       <dt>Moves you off an old 1Password vault</dt>
       <dd>The bundled import tool reads an old 1Password vault (.agilekeychain) so you can move it over. You can also start with an empty vault.</dd>
       <dt>Attaches files</dt>
