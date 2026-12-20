@@ -289,7 +289,7 @@ private struct MembersView: View {
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: 300)
+            }.scrollIndicators(.visible).frame(maxHeight: 300)
             Text("メールアドレスは名簿の名札で、本人確認には使いません。").font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()

@@ -17,7 +17,7 @@ struct SharedPersonalImportView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 List(source.document.entries) { entry in
                     row(entry, in: source.document)
-                }.frame(height: 300).disabled(session.busy)
+                }.scrollIndicators(.visible).frame(height: 300).disabled(session.busy)
             } else {
                 Text("取り込み元の個人用の保管庫を選び、その保管庫のパスフレーズを入力してください。Touch ID の登録は使いません。")
                     .fixedSize(horizontal: false, vertical: true)

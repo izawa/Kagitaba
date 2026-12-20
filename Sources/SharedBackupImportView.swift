@@ -19,7 +19,7 @@ struct SharedBackupImportView: View {
                         let attachments = source.document.linkedAttachments[entry.id]?.count ?? 0
                         Text(entry.title + (entry.deleted ? "（ゴミ箱）" : "") + (attachments > 0 ? "　添付 \(attachments)件" : ""))
                     }
-                }.frame(height: 260)
+                }.scrollIndicators(.visible).frame(height: 260)
             } else {
                 Text("この Mac のバックアップを選んでください。新しい順に並んでいます。").fixedSize(horizontal: false, vertical: true)
                 if names.isEmpty { Text("バックアップはありません。").foregroundStyle(.secondary) }
@@ -29,7 +29,7 @@ struct SharedBackupImportView: View {
                         Spacer()
                         Button("開く") { session.loadBackup(name) }.disabled(session.busy)
                     }
-                }.frame(height: 260)
+                }.scrollIndicators(.visible).frame(height: 260)
             }
             if let problem = session.importProblem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {

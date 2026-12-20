@@ -49,7 +49,7 @@ struct SharedMembersEditView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(roster.members) { member in row(member) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: 240)
+            }.scrollIndicators(.visible).frame(maxHeight: 240)
             Button("メンバーを足す…") { pasting = .add }
             let changes = changes
             if !changes.isEmpty {
