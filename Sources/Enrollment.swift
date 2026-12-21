@@ -3,7 +3,7 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// 個人用の保管庫はパスで、共有用の復号鍵は公開鍵の指紋で登録を見分ける。
+/// 個人用の保管庫はパスで、共有用の復号鍵は公開鍵の fingerprint で登録を見分ける。
 enum EnrollmentTarget: Equatable, Sendable {
     case personal(URL)
     case sharedKey(SharedKey)

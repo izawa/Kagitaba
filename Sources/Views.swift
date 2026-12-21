@@ -66,7 +66,7 @@ struct VaultView: View {
                             // 同じ Mac に登録した鍵が複数あれば、使う鍵を選んでもらう（照合は1回で済ませる）。
                             Menu {
                                 ForEach(session.sharedUnlockKeys) { key in
-                                    Button("指紋が \(key.fingerprint.prefix(8)) で始まる鍵") { session.unlockWithBiometrics(key: key) }
+                                    Button("fingerprint が \(key.fingerprint.prefix(8)) で始まる鍵") { session.unlockWithBiometrics(key: key) }
                                 }
                             } label: { Label("Touch ID で開く", systemImage: "touchid") }.fixedSize()
                         } else if session.canUnlockWithBiometrics || session.verifyingBiometrics {
@@ -264,7 +264,7 @@ private struct PassphraseChangeView: View {
     }
 }
 
-/// 「メンバーを確認…」。名簿、役割、指紋、世代、確認用の文字列を出す。
+/// 「メンバーを確認…」。名簿、役割、fingerprint、世代、確認用の文字列を出す。
 private struct MembersView: View {
     let shared: SharedVaultInfo
     let close: () -> Void
@@ -284,7 +284,7 @@ private struct MembersView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(member.name)（\(member.isEditor ? "編集者" : "閲覧者")）").bold()
                             if !member.email.isEmpty { Text(member.email).font(.callout) }
-                            Text("指紋 " + SharedKey(recipient: member.recipient).displayFingerprint)
+                            Text("fingerprint " + SharedKey(recipient: member.recipient).displayFingerprint)
                                 .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
@@ -365,7 +365,7 @@ private struct CreateSharedView: View {
             } else {
                 Form {
                     Picker("鍵", selection: $selected) {
-                        ForEach(keys) { key in Text("指紋 " + key.displayFingerprint.prefix(17)).tag(Optional(key)) }
+                        ForEach(keys) { key in Text("fingerprint " + key.displayFingerprint.prefix(17)).tag(Optional(key)) }
                     }
                     TextField("名前", text: $name)
                     TextField("メールアドレス", text: $email)

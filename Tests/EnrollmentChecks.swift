@@ -102,7 +102,7 @@ extension RoundTrip {
         let other = try store.create(passphrase: secret).0
         let file = store.fileURL(for: key)
         let account = "shared-key:" + key.fingerprint
-        require(EnrollmentTarget.sharedKey(key).account == account && key.fingerprint.count == 64, "共有用の登録先には指紋の全桁を使う")
+        require(EnrollmentTarget.sharedKey(key).account == account && key.fingerprint.count == 64, "共有用の登録先には fingerprint の全桁を使う")
 
         let fake = FakeEnrollments()
         let biometrics = FakeBiometrics()

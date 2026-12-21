@@ -178,8 +178,8 @@ final class SharedKeysModel: ObservableObject {
         pasteboard.clearContents()
         pasteboard.setString(key.memberString(name: name, email: email, signingKey: signingKey), forType: .string)
         message = signingKey == nil
-            ? "公開鍵をコピーしました。担当者に送り、指紋を対面か通話で伝えてください。"
-            : "編集者用の文字列をコピーしました。担当者に送り、復号用と署名用の両方の指紋を対面か通話で伝えてください。"
+            ? "公開鍵をコピーしました。担当者に送り、fingerprint を対面か通話で伝えてください。"
+            : "編集者用の文字列をコピーしました。担当者に送り、復号用と署名用の両方の fingerprint を対面か通話で伝えてください。"
     }
 
     private nonisolated static func synced(_ synced: Bool, _ done: String) -> String {

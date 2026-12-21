@@ -27,9 +27,9 @@ extension RoundTrip {
         require(!publicKey.isValidSignature(signature, for: message + [0]), "異なるメッセージの署名を拒む")
 
         let hex = SharedVault.hex(SHA256.hash(data: signer.publicKey))
-        require(SharedSigner.fingerprint(signer.publicKey) == hex, "X9.63 形式の公開鍵から指紋を計算する")
+        require(SharedSigner.fingerprint(signer.publicKey) == hex, "X9.63 形式の公開鍵から fingerprint を計算する")
         let groups = SharedSigner.displayFingerprint(signer.publicKey).split(separator: " ")
-        require(groups.map(\.count) == Array(repeating: 8, count: 8) && groups.joined() == hex, "指紋を8桁ずつ区切る")
+        require(groups.map(\.count) == Array(repeating: 8, count: 8) && groups.joined() == hex, "fingerprint を8桁ずつ区切る")
         let viewer = key.memberString(name: "架空", email: "a@example.org")
         require(viewer == #"{"email":"a@example.org","format":"kagitaba-member-1","name":"架空","recipient":"\#(key.recipient)"}"#,
                 "閲覧者用の文字列は変わらない")
@@ -106,6 +106,6 @@ extension RoundTrip {
         } else {
             print("この Mac には Secure Enclave がないので、実際の鍵での試験を省きました。")
         }
-        print("共有保管庫の署名用の鍵、指紋、メンバーの文字列、鍵のファイルの保存と読み込みを確認しました。")
+        print("共有保管庫の署名用の鍵、fingerprint、メンバーの文字列、鍵のファイルの保存と読み込みを確認しました。")
     }
 }

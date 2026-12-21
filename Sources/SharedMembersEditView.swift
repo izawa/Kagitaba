@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 「メンバーを変更…」。追加、削除、役割の変更、公開鍵の入れ替えを下書きにまとめ、確定すると新しい世代として保存する。
-/// 公開鍵を名簿に入れるときは、本人と別の経路で指紋を照らし合わせたことを確かめる（docs/sharing.md の「鍵」）。
+/// 公開鍵を名簿に入れるときは、本人と別の経路で fingerprint を照らし合わせたことを確かめる（docs/sharing.md の「鍵」）。
 struct SharedMembersEditView: View {
     @ObservedObject var session: VaultSession
     let original: SharedRoster
@@ -96,10 +96,10 @@ struct SharedMembersEditView: View {
                     .focused($focused, equals: "email:" + member.id)
                 Text(role(member) + (member.id == me ? "・あなた" : "")).font(.callout)
             }.textFieldStyle(.roundedBorder)
-            Text("復号用の指紋 " + SharedKey(recipient: member.recipient).displayFingerprint)
+            Text("復号用の fingerprint " + SharedKey(recipient: member.recipient).displayFingerprint)
                 .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             if let key = member.signingKey {
-                Text("署名用の指紋 " + SharedSigner.displayFingerprint(key))
+                Text("署名用の fingerprint " + SharedSigner.displayFingerprint(key))
                     .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             }
             HStack {
@@ -145,7 +145,7 @@ private enum Pasting: Identifiable {
     var id: String { target.map { "replace:" + $0 } ?? "add" }
 }
 
-/// メンバーの文字列を貼り、指紋を本人と照らし合わせる。member を渡すと、そのメンバーの鍵の入れ替えになる。
+/// メンバーの文字列を貼り、fingerprint を本人と照らし合わせる。member を渡すと、そのメンバーの鍵の入れ替えになる。
 private struct InvitationView: View {
     let member: SharedRoster.Member?
     let done: (SharedMemberInvitation, String, String, Bool) -> Void
@@ -154,7 +154,7 @@ private struct InvitationView: View {
     @State private var name = ""
     @State private var email = ""
     @State private var editor = false
-    /// 指紋を照らし合わせた公開鍵。照らし合わせたときと今の鍵が同じときだけ、確かめたものとして扱う。
+    /// fingerprint を照らし合わせた公開鍵。照らし合わせたときと今の鍵が同じときだけ、確かめたものとして扱う。
     @State private var checkedRecipient: String?
     @State private var checkedSigning: Data?
 
@@ -184,13 +184,13 @@ private struct InvitationView: View {
                         TextField("メールアドレス", text: $email)
                     }
                 }
-                Text("本人の「自分の鍵を管理…」に出る指紋と、対面か通話で照らし合わせてください。").font(.callout)
-                Text("復号用の指紋 " + SharedKey(recipient: invitation.recipient).displayFingerprint).font(.callout.monospaced()).textSelection(.enabled)
-                Toggle("復号用の指紋が本人の表示と一致した", isOn: checked($checkedRecipient, invitation.recipient))
+                Text("本人の「自分の鍵を管理…」に出る fingerprint と、対面か通話で照らし合わせてください。").font(.callout)
+                Text("復号用の fingerprint " + SharedKey(recipient: invitation.recipient).displayFingerprint).font(.callout.monospaced()).textSelection(.enabled)
+                Toggle("復号用の fingerprint が本人の表示と一致した", isOn: checked($checkedRecipient, invitation.recipient))
                 if let key = invitation.signingKey {
-                    Text("署名用の指紋 " + SharedSigner.displayFingerprint(key)).font(.callout.monospaced()).textSelection(.enabled)
+                    Text("署名用の fingerprint " + SharedSigner.displayFingerprint(key)).font(.callout.monospaced()).textSelection(.enabled)
                     Toggle("編集者にする", isOn: $editor)
-                    if editor { Toggle("署名用の指紋が本人の表示と一致した", isOn: checked($checkedSigning, key)) }
+                    if editor { Toggle("署名用の fingerprint が本人の表示と一致した", isOn: checked($checkedSigning, key)) }
                 } else if member?.isEditor == true {
                     Text("この文字列には署名用の公開鍵がないので、入れ替えると閲覧者になります。").font(.callout)
                 }

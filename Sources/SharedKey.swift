@@ -50,10 +50,10 @@ struct SharedKey: Identifiable, Hashable, Sendable {
         }
     }
 
-    /// 指紋。公開鍵の文字列（age1…）の UTF-8 のバイト列の SHA-256 を、16進数の小文字で書いたもの。
+    /// fingerprint。公開鍵の文字列（age1…）の UTF-8 のバイト列の SHA-256 を、16進数の小文字で書いたもの。
     var fingerprint: String { SharedFingerprint.hex(Data(recipient.utf8)) }
 
-    /// GUI に出す指紋。8桁ずつ空白で区切る。
+    /// GUI に出す fingerprint。8桁ずつ空白で区切る。
     var displayFingerprint: String { SharedFingerprint.display(fingerprint) }
 
     /// 担当者に渡す1行の JSON を作る。閲覧者の場合は署名用の公開鍵を省く。

@@ -32,7 +32,7 @@ struct SharedKeysView: View {
 
     private func keyRow(_ key: SharedKey) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("復号用の指紋 " + key.displayFingerprint).font(.callout.monospaced()).textSelection(.enabled)
+            Text("復号用の fingerprint " + key.displayFingerprint).font(.callout.monospaced()).textSelection(.enabled)
             Text(key.recipient).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             HStack {
                 Button("公開鍵をコピー") { model.copyMember(key) }.disabled(model.name.isEmpty)
@@ -44,7 +44,7 @@ struct SharedKeysView: View {
             Divider()
             switch model.signingKeys[key] {
             case .success(let publicKey):
-                Text("署名用の指紋 " + SharedSigner.displayFingerprint(publicKey))
+                Text("署名用の fingerprint " + SharedSigner.displayFingerprint(publicKey))
                     .font(.callout.monospaced()).textSelection(.enabled)
                 Button("編集者として参加するための文字列をコピー") {
                     model.copyMember(key, signingKey: publicKey)
@@ -149,11 +149,11 @@ private struct PassphrasePromptView: View {
                     .fixedSize(horizontal: false, vertical: true)
             case .createSigningKey(let key):
                 Text("署名用の鍵を作る").font(.headline)
-                Text("指紋が \(key.fingerprint.prefix(8)) で始まる復号用の鍵のパスフレーズを入力してください。署名用の鍵を使えるのは、この Mac だけです。復号用の鍵の控えには含まれません。")
+                Text("fingerprint が \(key.fingerprint.prefix(8)) で始まる復号用の鍵のパスフレーズを入力してください。署名用の鍵を使えるのは、この Mac だけです。復号用の鍵の控えには含まれません。")
                     .fixedSize(horizontal: false, vertical: true)
             case .enroll(let key):
                 Text("Touch ID に登録する").font(.headline)
-                Text("指紋が \(key.fingerprint.prefix(8)) で始まる復号用の鍵のパスフレーズを入力してください。")
+                Text("fingerprint が \(key.fingerprint.prefix(8)) で始まる復号用の鍵のパスフレーズを入力してください。")
                     .fixedSize(horizontal: false, vertical: true)
                 Text("この Mac の指紋で、この鍵を使う共有保管庫を開けるようになります。2週間ごとにパスフレーズの入力が必要です。")
                     .fixedSize(horizontal: false, vertical: true)

@@ -9,8 +9,8 @@ extension RoundTrip {
         require(try store.keys().isEmpty, "最初は鍵がない")
         let key = try store.create(passphrase: pass, now: Date(timeIntervalSince1970: 1_800_000_000)).0
         require(try store.keys() == [key], "作った鍵が一覧に出る")
-        require(key.recipient.hasPrefix("age1") && key.fingerprint.count == 64, "公開鍵と指紋の形")
-        require(key.displayFingerprint.split(separator: " ").map(\.count) == Array(repeating: 8, count: 8), "指紋の区切り")
+        require(key.recipient.hasPrefix("age1") && key.fingerprint.count == 64, "公開鍵と fingerprint の形")
+        require(key.displayFingerprint.split(separator: " ").map(\.count) == Array(repeating: 8, count: 8), "fingerprint の区切り")
 
         // 鍵のフォルダは自分だけが使える。
         var info = stat()
