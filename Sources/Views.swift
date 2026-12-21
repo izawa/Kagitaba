@@ -475,6 +475,7 @@ private struct EntryView: View {
                         if entry.shelf != .trash { Button("ゴミ箱に移す") { session.setDeleted(true) } }
                         if entry.shelf == .trash { Button("保管庫から削除…", role: .destructive) { confirmingRemoval = true } }
                     } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                        .accessibilityLabel("項目のほかの操作").help("詳細 JSON の編集、ゴミ箱への移動など")
                         .disabled(!session.canModify)
                 }
                 .confirmationDialog("「\(entry.title)」を保管庫から削除しますか？", isPresented: $confirmingRemoval) {
