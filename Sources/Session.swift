@@ -514,15 +514,14 @@ final class VaultSession: ObservableObject {
         var replacing: SharedTrustRecord? = nil
         var reason: String? = nil
 
-        /// 食い違うときに、記録とファイルの世代と署名者を並べた文字列。署名者は開いたファイルの名簿の名前で示す。
+        /// 食い違うときに、記録とファイルの世代と署名者を並べた文字列。ファイルの署名者は、開いたファイルの名簿の名前で示す。
+        /// 記録の署名者は、記録したときの名前で示す（まだ信頼していないファイルの名簿で書き換えさせない）。
         var comparison: String? {
             guard let replacing else { return nil }
-            func name(_ id: String?) -> String {
-                guard let id else { return "不明" }
-                return vault.members.first { $0.id == id }?.name ?? "名簿にない ID \(id)"
-            }
-            return "開いたファイル: 第\(vault.latest.generation)世代（署名: \(name(vault.latest.signer))）\n"
-                + "この Mac の記録: 第\(replacing.generation)世代（署名: \(name(replacing.signer))）"
+            let fileSigner = vault.members.first { $0.id == vault.latest.signer }?.name ?? "名簿にない ID \(vault.latest.signer)"
+            let recordSigner = replacing.signerName ?? replacing.signer.map { "名前の記録なし、ID \($0)" } ?? "不明"
+            return "開いたファイル: 第\(vault.latest.generation)世代（署名: \(fileSigner)、このファイルの名簿による）\n"
+                + "この Mac の記録: 第\(replacing.generation)世代（署名: \(recordSigner)）"
         }
         var aligned = false
         /// 「Touch ID で戻る」に使う鍵。編集者として開いたときだけ残す。
@@ -726,11 +725,14 @@ final class VaultSession: ObservableObject {
                     let next = try SharedVault(plain)
                     let nextEditing = Self.editing(next, key: editing.key, signing: signing)
                     let cipher = try VaultCodec.transform(7, plain, Data(next.members.map(\.recipient).joined(separator: "\n").utf8))
+                    // check と commit は同じロックの中で呼ばれるので、check で確かめた記録を commit でも使う。
+                    var previous: SharedTrustRecord?
                     let outcome = try VaultFile.writeShared(cipher, to: url, expected: version, storage: storage, check: {
-                        guard try trustStore.load(vault.vaultID)?.digest == vault.latest.digest else { throw SharedVaultError.staleRecord }
+                        previous = try trustStore.load(vault.vaultID)
+                        guard previous?.digest == vault.latest.digest else { throw SharedVaultError.staleRecord }
                     }, commit: { written in
                         guard written == cipher, (try? VaultCodec.transform(8, written, identity)) == plain else { throw SharedVaultError.readBack }
-                        try trustStore.save(vault.vaultID, next.trustRecord(localKey: nextEditing?.localKey))
+                        try trustStore.save(vault.vaultID, next.savedTrustRecord(localKey: nextEditing?.localKey, previous: previous, from: vault))
                     })
                     return (next, nextEditing, SHA256.hash(data: cipher), outcome.synced)
                 }.value

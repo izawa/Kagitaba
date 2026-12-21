@@ -117,7 +117,8 @@ struct SharedMemberInvitation: Equatable, Sendable {
               key.x963Representation == raw else { throw SharedKeyError.signingKey }
     }
 
-    private static func isSingleLine(_ text: String) -> Bool {
+    /// 改行、制御文字、双方向制御文字を含まない。名簿の名前や ID を GUI の1行に出すときに、偽の行を作らせない。
+    static func isSingleLine(_ text: String) -> Bool {
         !text.unicodeScalars.contains {
             $0.properties.generalCategory == .control || $0.properties.isBidiControl || CharacterSet.newlines.contains($0)
         }

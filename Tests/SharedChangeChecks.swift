@@ -64,6 +64,7 @@ extension RoundTrip {
         try await settle(s)
         require(s.shared?.generation == 3 && s.sharedOperation == nil && s.shared?.members.map(\.id) == ["A1", bID]
                 && s.shared?.editors.count == 2 && s.message?.contains("第3世代") == true, "名簿を変えた世代を保存する: \(s.message ?? "")")
+        require(try trustA.load(fixture.vaultID)?.alignBase?.generation == 3, "メンバーを外した世代を、合わせるときに残す世代として記録する")
 
         // B は編集者として開ける。外した C は開けない。
         let sb = try await open(bKeys, signingB)
@@ -104,6 +105,7 @@ extension RoundTrip {
         require(s.message?.contains(s.shared?.confirmation ?? "-") == true && s.message?.contains("名簿から外れた") == true,
                 "確認用の文字列と、閲覧のみになった理由を出す: \(s.message ?? "")")
         require(try trustA.load(fixture.vaultID)?.localKey == nil, "古い Mac の記録に署名用の鍵を残さない")
+        require(try trustA.load(fixture.vaultID)?.alignBase?.generation == 4, "署名用の鍵を入れ替えた世代を、合わせるときに残す世代として記録する")
         let renewed = try await open(newKeys, signingA2)
         require(renewed.canModify && renewed.shared?.generation == 4, "新しい Mac が編集者として開く")
 

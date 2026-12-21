@@ -210,12 +210,13 @@ struct SharedVault {
 
     private static func validEditors(_ editors: [SharedEditor]) -> Bool {
         !editors.isEmpty && Set(editors.map(\.id)).count == editors.count && Set(editors.map(\.key)).count == editors.count
-            && editors.allSatisfy { !$0.id.isEmpty && Data(base64Encoded: $0.key).flatMap { try? P256.Signing.PublicKey(x963Representation: $0) } != nil }
+            && editors.allSatisfy { !$0.id.isEmpty && SharedMemberInvitation.isSingleLine($0.id) && Data(base64Encoded: $0.key).flatMap { try? P256.Signing.PublicKey(x963Representation: $0) } != nil }
     }
 
     private static func validMembers(_ members: [SharedMember]) -> Bool {
         !members.isEmpty && Set(members.map(\.id)).count == members.count && Set(members.map(\.recipient)).count == members.count
-            && members.allSatisfy { !$0.id.isEmpty && ["editor", "viewer"].contains($0.role) && SharedKey.isRecipient($0.recipient) }
+            && members.allSatisfy { !$0.id.isEmpty && SharedMemberInvitation.isSingleLine($0.id) && ["editor", "viewer"].contains($0.role)
+                && SharedKey.isRecipient($0.recipient) && (try? SharedMemberInvitation.validateContact(name: $0.name, email: $0.email)) != nil }
     }
 
     /// 共有用の保管庫に置ける項目と添付は、Kagitaba で追加した形（docs/format.md）に限る。1Password から移した来歴は持ち込ませない。
@@ -294,6 +295,9 @@ struct SharedVaultInfo: Equatable, Sendable {
 /// - localKey: 記録したとき、この Mac で使えた署名用の公開鍵（Base64）。なければ nil。
 /// - firstDigest: 第1世代のハッシュ。同じ保管庫 ID の無関係な履歴に合わせないために比べる。
 /// - lastOther: localKey 以外が署名した最後の世代。合わせると捨てる世代が、すべて自分の署名だと確かめるために比べる。
+/// - alignBase: 照らし合わせずに記録を合わせるときに、開いたファイルに残っていなければならない世代。この Mac が受け入れた世代と、
+///   この Mac で権限を取り消して保存した世代が入る。取り消しのない自分の保存では進めない。nil の記録（古いバージョンの記録）には合わせない。
+/// - signerName: 記録した世代の署名者の名前。競合のときに、まだ信頼していないファイルの名簿ではなく、この Mac の記録から表示する。
 struct SharedTrustRecord: Codable, Equatable, Sendable {
     var generation: Int
     var digest: String
@@ -303,6 +307,8 @@ struct SharedTrustRecord: Codable, Equatable, Sendable {
     var lastOther: Point? = nil
     /// 記録した世代に署名したメンバーの ID。競合のときに、記録とファイルのどちらを残すかを判断する材料として GUI に出す。
     var signer: String? = nil
+    var alignBase: Point? = nil
+    var signerName: String? = nil
 
     struct Point: Codable, Equatable, Sendable {
         let generation: Int
@@ -322,33 +328,50 @@ extension SharedVault {
     /// docs/sharing.md の「信頼」の表のとおりに判定する。開けないときは投げる。
     /// localKey は、この Mac で使える署名用の公開鍵（Base64）。記録を進めるときに一緒に記録する。
     func evaluate(_ record: SharedTrustRecord?, localKey: String? = nil) throws -> SharedTrust {
-        let current = trustRecord(localKey: localKey)
         guard let record else { return .firstOpen }
         let m = latest.generation, n = record.generation
         if m < n { throw SharedVaultError.rollback(file: m, recorded: n) }
         if m == n {
             guard latest.digest == record.digest else { throw SharedVaultError.conflict(generation: n) }
-            // 世代は同じでも、署名用の鍵を作ったあとなどで、記録の補足が変わることがある。
+            // 世代は同じでも、署名用の鍵を作ったあとなどで、記録の補足が変わることがある。合わせるときに残す世代は引き継ぐ。
+            let current = trustRecord(localKey: localKey, alignBase: record.alignBase)
             return .accept(update: record == current ? nil : current)
         }
         guard n >= 1, revisions[n - 1].digest == record.digest else { throw SharedVaultError.otherHistory(generation: n) }
-        return .accept(update: current)
+        // 受け入れた世代は、取り消しを含むかを確かめられないので、合わせるときに残す世代にする。
+        return .accept(update: trustRecord(localKey: localKey))
     }
 
-    func trustRecord(localKey: String? = nil) -> SharedTrustRecord {
+    var latestPoint: SharedTrustRecord.Point { .init(generation: latest.generation, digest: latest.digest) }
+
+    /// この Mac の記録。alignBase を省くと、最新の世代を合わせるときに残す世代にする（受け入れた、または照らし合わせた世代）。
+    func trustRecord(localKey: String? = nil, alignBase: SharedTrustRecord.Point? = nil) -> SharedTrustRecord {
         let other = revisions.last { $0.signerKey != localKey }
         return SharedTrustRecord(generation: latest.generation, digest: latest.digest, editors: latest.editors, localKey: localKey,
                                  firstDigest: revisions[0].digest, lastOther: other.map { .init(generation: $0.generation, digest: $0.digest) },
-                                 signer: latest.signer)
+                                 signer: latest.signer, alignBase: alignBase ?? latestPoint,
+                                 signerName: members.first { $0.id == latest.signer }?.name)
+    }
+
+    /// 保存した世代の記録。権限を取り消した保存では、その世代を合わせるときに残す世代にする。
+    /// 取り消しのない保存では、保存の前の記録の値を引き継ぐ（古い記録で値がなければ、保存の前の世代にする）。
+    func savedTrustRecord(localKey: String?, previous: SharedTrustRecord?, from original: SharedVault) -> SharedTrustRecord {
+        let revoked = !SharedRoster(self).revocation(from: SharedRoster(original)).isEmpty
+        return trustRecord(localKey: localKey, alignBase: revoked ? latestPoint : previous?.alignBase ?? original.latestPoint)
     }
 
     /// 競合や巻き戻しで開けなかったファイルに、この Mac の記録を合わせてよいか（docs/sharing.md の「保存と競合」）。
     /// 合わせてよいのは、記録したときと同じ署名用の鍵を持つ編集者が、自分の署名した世代だけを捨てるときに限る。
+    /// 捨てる世代に、この Mac で権限を取り消した世代や、この Mac が受け入れた世代があれば合わせない（alignBase が残っていることで確かめる）。
     func canAlign(_ record: SharedTrustRecord, localKey: String) -> Bool {
+        func contains(_ point: SharedTrustRecord.Point) -> Bool {
+            point.generation >= 1 && point.generation <= record.generation && point.generation <= revisions.count
+                && revisions[point.generation - 1].digest == point.digest
+        }
         guard record.localKey == localKey, record.firstDigest == revisions[0].digest,
-              latest.editors.contains(where: { $0.key == localKey }) else { return false }
+              latest.editors.contains(where: { $0.key == localKey }), let base = record.alignBase, contains(base) else { return false }
         guard let other = record.lastOther else { return true }
-        return other.generation >= 1 && other.generation <= revisions.count && revisions[other.generation - 1].digest == other.digest
+        return contains(other)
     }
 }
 

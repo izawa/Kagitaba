@@ -276,7 +276,8 @@ extension RoundTrip {
 
         // 記録を開いた履歴に合わせてよいか。A が第2、3世代を自分で署名し、別の履歴の第2世代は捨てる世代に入らない。
         let key = a.publicKey.x963Representation.base64EncodedString()
-        let record = third.trustRecord(localKey: key)
+        let record = third.savedTrustRecord(localKey: key, previous: second.savedTrustRecord(localKey: key, previous: first.trustRecord(localKey: key),
+                                                                                             from: first), from: second)
         require(record.lastOther == nil && record.firstDigest == first.revisions[0].digest, "自分だけが署名した履歴の記録")
         let branch = try SharedVault(try first.appending(content: Data(), signer: me.id, sign: sign(a)))
         require(branch.canAlign(record, localKey: key), "自分の署名だけを捨てるなら合わせられる")
