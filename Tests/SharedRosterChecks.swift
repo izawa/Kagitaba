@@ -52,6 +52,49 @@ extension RoundTrip {
             } catch SharedVaultError.noSigner {}
         }
 
+        // 保存を止めてもらうのは、権限を取り消すときだけ。
+        func pause(_ edit: (inout SharedRoster) -> Void) -> (SharedRoster.Revocation, Bool) {
+            var draft = current
+            edit(&draft)
+            return (draft.revocation(from: current), draft.needsSavePause(from: current, me: "A"))
+        }
+        let none = SharedRoster.Revocation(), reading = SharedRoster.Revocation(reading: true)
+        let signing = SharedRoster.Revocation(signing: true), both = SharedRoster.Revocation(reading: true, signing: true)
+        let promoted = P256.Signing.PrivateKey().publicKey.x963Representation
+        for (reason, edit, expected) in [
+            ("閲覧者を足す", { (r: inout SharedRoster) in r.add(name: "架空の F", email: "", recipient: f.recipient) }, none),
+            ("編集者を足す", { $0.add(name: "架空の G", email: "", recipient: g.recipient, signingKey: promoted) }, none),
+            ("閲覧者を編集者にする", { $0.setSigningKey(id: "C", promoted) }, none),
+            ("名札を直す", { $0.members[2].name = "架空の C2" }, none),
+            ("閲覧者を外す", { $0.remove(id: "C") }, reading),
+            ("閲覧者の復号用の鍵を入れ替える", { $0.replaceRecipient(id: "C", replacement.recipient) }, reading),
+            ("編集者を閲覧者にする", { $0.setSigningKey(id: "B", nil) }, signing),
+            ("編集者の署名用の鍵を入れ替える", { $0.setSigningKey(id: "B", promoted) }, signing),
+            ("自分の署名用の鍵を入れ替える", { $0.setSigningKey(id: "A", nextKey) }, signing),
+            ("編集者を外す", { $0.remove(id: "D") }, both),
+            ("足すのと外すのを一緒に確定する", { $0.add(name: "架空の F", email: "", recipient: f.recipient); $0.remove(id: "E") }, reading),
+            ("足した人を確定の前に外す", { $0.remove(id: $0.add(name: "架空の F", email: "", recipient: f.recipient)) }, none),
+            // 同じ人を外して同じ鍵で足し直すと、新しい ID になるので、外したものとして扱う。
+            ("外して同じ鍵で足し直す", { $0.remove(id: "C"); $0.add(name: "架空の C", email: "", recipient: c.recipient) }, reading),
+        ] as [(String, (inout SharedRoster) -> Void, SharedRoster.Revocation)] {
+            let (revocation, needs) = pause(edit)
+            require(revocation == expected && needs == !expected.isEmpty, "保存の停止の判定：" + reason)
+        }
+        // ほかに編集者がいなければ、取り消すときも止めてもらう相手がいない。
+        var soleEditor = current
+        soleEditor.setSigningKey(id: "B", nil)
+        soleEditor.remove(id: "D")
+        var removeViewer = soleEditor
+        removeViewer.remove(id: "C")
+        require(!removeViewer.needsSavePause(from: soleEditor, me: "A") && removeViewer.revocation(from: soleEditor) == reading,
+                "ほかに編集者がいないときは、保存の停止を求めない")
+        // 外す編集者も、同期の前なら古い名簿で保存できるので、止めてもらう相手に数える。
+        var onlyOther = soleEditor
+        onlyOther.setSigningKey(id: "B", second.publicKey.x963Representation)
+        var removeOther = onlyOther
+        removeOther.remove(id: "B")
+        require(removeOther.needsSavePause(from: onlyOther, me: "A"), "外す編集者しかほかにいないときも、保存の停止を求める")
+
         var draft = current
         draft.remove(id: "D")
         draft.remove(id: "E")

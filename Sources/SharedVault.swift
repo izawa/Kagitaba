@@ -5,7 +5,7 @@ import Security
 /// 共有用の保管庫（スキーマ 3）の失敗。docs/sharing.md の「信頼」の表の動作に対応する。
 enum SharedVaultError: LocalizedError, Equatable {
     case invalidBackup, personalOnly, sameVault
-    case format, signature, notMember, noKey, record, typedOnly, recordChanged, staleRecord, readBack, noSigner, soleEditor, backup
+    case format, signature, notMember, noKey, record, typedOnly, recordChanged, staleRecord, staleRoster, rosterBusy, readBack, noSigner, soleEditor, backup
     case rosterChanged, noEditors, memberID, signerChanged, duplicateRecipient, duplicateSigningKey
     case rollback(file: Int, recorded: Int)
     case conflict(generation: Int)
@@ -31,6 +31,12 @@ enum SharedVaultError: LocalizedError, Equatable {
         case .staleRecord:
             return "この Mac は、編集を始めたあとに、この共有保管庫の新しい世代を受け入れています。上書きしないよう保存を止めました。"
                 + "「ファイル」→「共有保管庫」→「作業控えを書き出す…」で編集を残してから、開き直して変更を入れ直してください。"
+        case .staleRoster:
+            return "名簿を変更しているあいだに、共有保管庫が更新されたので、保存を止めました。名簿の変更は保存されていません。"
+                + "保管庫を開き直し、最新の名簿を確かめてから、変更を入れ直してください。"
+        case .rosterBusy:
+            return "保存先のフォルダがロックされていたので、名簿の変更を保存できませんでした。ほかの Kagitaba が保存している可能性があります。"
+                + "少し待ってから、「メンバーを変更…」で変更を入れ直してください。"
         case .readBack:
             return "共有保管庫を書き込みましたが、読み戻した中身を確かめられませんでした。この Mac の記録は進めていません。開き直して中身を確かめてください。"
         case .notMember: return "この共有保管庫の名簿に、あなたの鍵がありません。担当者に確かめてください。"

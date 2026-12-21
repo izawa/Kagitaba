@@ -45,6 +45,32 @@ struct SharedRoster: Equatable, Sendable {
         if let index = members.firstIndex(where: { $0.id == id }) { members[index].recipient = recipient }
     }
 
+    /// original の名簿で認めていた権限のうち、この名簿で取り消すもの。
+    /// ほかの編集者が同期の前に古い名簿で保存すると、取り消しが効かないファイルができる（docs/sharing.md の「保存と競合」）。
+    struct Revocation: Equatable {
+        /// 外したメンバーか、古い復号用の鍵で、新しく保存した内容を読める。
+        var reading = false
+        /// 外した編集者の鍵か、取り消した署名用の鍵で、保存できる。
+        var signing = false
+        var isEmpty: Bool { !reading && !signing }
+    }
+
+    func revocation(from original: SharedRoster) -> Revocation {
+        var result = Revocation()
+        for old in original.members {
+            let new = members.first { $0.id == old.id }
+            if new?.recipient != old.recipient { result.reading = true }
+            if let key = old.signingKey, new?.signingKey != key { result.signing = true }
+        }
+        return result
+    }
+
+    /// 確定の前に、ほかの編集者に保存を止めてもらう必要があるか。権限を取り消すときだけ求める。
+    /// 足すときや編集者にするときは、古い名簿で保存されても、足した人が開けないか編集できないだけで済む。
+    func needsSavePause(from original: SharedRoster, me: String) -> Bool {
+        original.members.contains { $0.isEditor && $0.id != me } && !revocation(from: original).isEmpty
+    }
+
     func validated(against vault: SharedVault, signerID: String, signerKey: Data) throws -> ValidatedRoster {
         guard originalDigest == vault.latest.digest else { throw SharedVaultError.rosterChanged }
         guard !members.isEmpty, members.contains(where: \.isEditor) else { throw SharedVaultError.noEditors }

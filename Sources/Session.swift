@@ -754,7 +754,11 @@ final class VaultSession: ObservableObject {
                 }
                 if !text.isEmpty { message = text }
             } catch VaultError.conflict {
-                fail(SharedVaultError.staleRecord)
+                fail(roster == nil ? SharedVaultError.staleRecord : SharedVaultError.staleRoster)
+            } catch SharedVaultError.staleRecord where roster != nil {
+                fail(SharedVaultError.staleRoster)
+            } catch VaultError.busy where roster != nil {
+                fail(SharedVaultError.rosterBusy)
             } catch VaultError.backup {
                 fail(SharedVaultError.backup)
             } catch { fail(error) }
@@ -807,10 +811,13 @@ final class VaultSession: ObservableObject {
         guard operationValid(.members), let editing, let vault = sharedVault, let doc = document else { return nil }
         do {
             let validated = try roster.validated(against: vault, signerID: editing.member.id, signerKey: editing.signer.publicKey)
+            let paused = roster.needsSavePause(from: SharedRoster(vault), me: editing.member.id)
             endSharedOperation()
             persistShared(doc, roster: validated) { next in
-                "名簿を変更し、第\(next.latest.generation)世代を保存しました。ほかのメンバーに開き直してもらい、確認用の文字列（\(next.confirmation)）"
-                    + "が一致してから、保存を再開してもらってください。"
+                "名簿を変更し、第\(next.latest.generation)世代を保存しました。"
+                    + (paused && next.latest.editors.contains { $0.id != editing.member.id }
+                        ? "同期が終わったら、ほかの編集者に開き直してもらい、確認用の文字列（\(next.confirmation)）が一致してから、保存を再開してもらってください。"
+                        : "この保管庫を初めて開く人には、確認用の文字列（\(next.confirmation)）を対面か通話で伝えてください。")
                     + (next.latest.editors.count == 1 ? (SharedVaultError.soleEditor.errorDescription ?? "") : "")
             }
             return nil

@@ -23,6 +23,7 @@ struct SharedMembersEditView: View {
 
     private var before: [String: SharedRoster.Member] { Dictionary(uniqueKeysWithValues: original.members.map { ($0.id, $0) }) }
     private var otherEditors: Bool { original.members.contains { $0.isEditor && $0.id != me } }
+    private var needsPause: Bool { roster.needsSavePause(from: original, me: me) }
     private var removing: Bool { original.members.contains { member in !roster.members.contains { $0.id == member.id } } }
 
     /// 変更の一覧。確定の前に見せる。
@@ -62,11 +63,7 @@ struct SharedMembersEditView: View {
                     Text("外したメンバーは、外す前に控えた保管庫を開けます。Dropbox の共有を取り消し、共有していたサービスのパスワードを変えてください。")
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("同期が終わっていない Mac で保存すると、変更の前の名簿で暗号化されることがあります。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if otherEditors {
-                    Toggle("ほかの編集者に保存を止めてもらい、同期が終わったことを確かめた", isOn: $stopped)
-                }
+                if otherEditors { pauseNotice }
             }
             if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -74,16 +71,37 @@ struct SharedMembersEditView: View {
                 Button("キャンセル") { session.endSharedOperation() }.keyboardShortcut(.cancelAction)
                 Button("確定して保存") { problem = session.commitRoster(roster) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(changes.isEmpty || (otherEditors && !stopped) || session.busy)
+                    .disabled(changes.isEmpty || (needsPause && !stopped) || session.busy)
             }
         }
         .padding(24).frame(width: 600)
         .onAppear { DispatchQueue.main.async { focused = nil } }
+        // 取り消す権限の種類（読む、署名する）が変わったら、警告の文も変わるので、確かめ直してもらう。
+        .onChange(of: roster.revocation(from: original)) { stopped = false }
         .sheet(item: $pasting) { pasting in
             InvitationView(member: pasting.target.flatMap { id in roster.members.first { $0.id == id } }) { invitation, name, email, editor in
                 self.pasting = nil
                 apply(invitation, target: pasting.target, name: name, email: email, editor: editor)
             } cancel: { self.pasting = nil }
+        }
+    }
+
+    /// ほかの編集者が同期の前に古い名簿で保存したときに起きること。権限を取り消すときだけ、保存を止めてもらったかを確かめる。
+    @ViewBuilder private var pauseNotice: some View {
+        let revocation = roster.revocation(from: original)
+        Group {
+            if revocation.isEmpty {
+                Text("ほかの編集者は保存を続けられます。同時に保存すると、名簿の変更か項目の編集を入れ直すことがあります。")
+            }
+            if revocation.reading {
+                Text("同期が終わる前にほかの編集者が保存すると、外したメンバーや古い鍵を持つ人が、新しく保存した内容を読めることがあります。")
+            }
+            if revocation.signing {
+                Text("同期が終わる前にほかの編集者が保存すると、取り消した署名用の鍵で保存できるファイルが残ることがあります。")
+            }
+        }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if !revocation.isEmpty {
+            Toggle("ほかの編集者に保存を止めてもらい、同期が終わったことを確かめた", isOn: $stopped)
         }
     }
 
