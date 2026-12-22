@@ -36,13 +36,13 @@ Kagitaba でしたいことがあるときは、使っている AI アシスタ�
 たとえば次のように頼みます。
 
 ```text
-Kagitaba 0.9.0 を使っています。
-https://raw.githubusercontent.com/izawa/Kagitaba/v0.9.0/ASSISTANTS.md を読んで、その指示に従って答えてください。
+Kagitaba 0.10.0 を使っています。
+https://raw.githubusercontent.com/izawa/Kagitaba/v0.10.0/ASSISTANTS.md を読んで、その指示に従って答えてください。
 
 したいこと：
 ```
 
-このプロジェクトは、[ASSISTANTS.md 仕様 1.1](https://github.com/izawa/assistants.md/blob/v1.1/SPEC.ja.md)に準拠しています。作者がバージョン 0.9.0 の本体の GUI（日本語の表示）を対象に確かめました。入口は `https://raw.githubusercontent.com/izawa/Kagitaba/v0.9.0/ASSISTANTS.md`、確かめた記録は [docs/assistants-self-check.md](docs/assistants-self-check.md) です。公開したあとの確認は、`main` の同じファイルに足します。推奨の要件のうち R1・R2・R5・R6・R8・R9・R10 を満たしています。R1 の配布物での確認は、公開したあとに済ませ、記録に足してあります。
+このプロジェクトは、[ASSISTANTS.md 仕様 1.1](https://github.com/izawa/assistants.md/blob/v1.1/SPEC.ja.md)に準拠しています。作者がバージョン 0.10.0 の本体の GUI（日本語の表示）を対象に確かめました。入口は `https://raw.githubusercontent.com/izawa/Kagitaba/v0.10.0/ASSISTANTS.md`、確かめた記録は [docs/assistants-self-check.md](docs/assistants-self-check.md) です。公開したあとの確認は、`main` の同じファイルに足します。推奨の要件のうち R1・R2・R5・R6・R8・R9・R10 を満たしています。R1 の配布物での確認は、公開したあとに記録に足します。
 
 0.8.1 以前の Kagitaba には、そのバージョンの入口がありません。その場合は、`https://raw.githubusercontent.com/izawa/Kagitaba/main/ASSISTANTS.md` と使っているバージョンを渡してください。
 
@@ -93,7 +93,7 @@ Touch ID のある Mac では、保管庫を開いているときに「ファイ
 
 共有保管庫では「別名で保存…」は使えません。項目の保存が競合したら「作業控えを書き出す…」で未保存の編集をこの Mac に残します。書き出しても未保存の状態は解除されないので、書き出せたことを確かめてから共有保管庫を開き直し、警告で「変更を破棄」を選びます。そのあと、作業控えを見ながら変更を入れ直してください。
 
-X25519 の鍵を使っている共有保管庫は、「メンバーを変更…」の「量子耐性の鍵に切り替える…」で、全員の鍵をまとめて切り替えられます。Kagitaba 0.9.0 では、量子耐性の鍵を使う共有保管庫を開けません。先に全員がアップデートしてください。
+X25519 の鍵を使っている共有保管庫は、「メンバーを変更…」の「量子耐性の鍵に切り替える…」で、全員の鍵をまとめて切り替えられます。Kagitaba 0.9.0 では、量子耐性の鍵を使う共有保管庫を開けません（「復号できません。アーカイブ用のパスフレーズとファイルを確認してください。」と表示されます）。先に全員がアップデートしてください。
 
 権限を取り消すときの注意点、量子耐性の鍵に切り替える手順、`age` コマンドで参加する方法は、[共有保管庫の運営の手順](docs/shared-vault-guide.html)（[ウェブで読む](https://kagitaba.izawa.org/shared-vault-guide/)）を参照してください。
 
