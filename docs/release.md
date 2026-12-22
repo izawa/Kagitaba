@@ -5,7 +5,7 @@
 ## 前もって要るもの
 
 - 画面のある Mac。dmg のウインドウの見た目を Finder に設定させるので、初回は「Finder を操作しようとしています」の許可を求められる。
-- ログインキーチェーンに置いた Developer ID Application の証明書と秘密鍵。既定は `Developer ID Application: Yukimitsu Izawa (FJYY683YHH)` で、ほかのものは環境変数 `SIGN_IDENTITY` で渡す。
+- ログインキーチェーンに置いた Developer ID Application の証明書と秘密鍵。既定は `Developer ID Application: Yukimitsu Izawa (FJYY683YHH)` で、同じ Team ID（`FJYY683YHH`）のほかの証明書は、環境変数 `SIGN_IDENTITY` で渡す。Chrome 連携と自動の入れ替えは、この Team ID の署名だけを受け付けるので、別のチームの証明書で署名したものは配らない。
   - この証明書の有効期限は 2027-12-10 である。期限を過ぎると新しい署名ができなくなるので、その前に Apple Developer のサイトで Developer ID Application の証明書を発行し直す。期限の前に署名した配布物は、時刻印を付けているので、期限のあとも開ける。
   - 秘密鍵の控えは、キーチェーンアクセスの「自分の証明書」から p12 に書き出して作る。書き出した p12 は、`openssl pkcs12 -in <p12> -info -nokeys -noout -legacy` の出力に `Shrouded Keybag` の行があれば、秘密鍵を含んでいる。
 - `xcrun notarytool store-credentials` で保存した公証の認証情報。既定のプロファイル名は `developer-id-notary` で、ほかのものは環境変数 `NOTARY_PROFILE` で渡す。
@@ -28,7 +28,7 @@
    公証に提出せずに署名した dmg までを作るときは、`--no-notarize` を付ける。このときも、署名の時刻印のために Apple の時刻印サーバーには接続する。できる dmg の名前の末尾には `-unnotarized` が付く。
 
 3. `build/Kagitaba-<版>-<CPU>.dmg` ができる。最後に表示される SHA-256 を控えておく。確かめ終えるまでは一時的な名前で作るので、途中で失敗しても前に作った dmg は残る。
-4. `build/Kagitaba-extension-<版>.zip` もできる。アプリに同梱した拡張機能から manifest の `key` だけを除いたもので、`key` から求めた ID が本体の許す ID と同じことと、拡張機能の版がアプリの版と同じことを確かめてから作る。Chrome ウェブストアの開発者ダッシュボードで、既存の Kagitaba のアイテムの「パッケージ」から、この zip を新しいパッケージとして上げ、審査に出す。新しいアイテムとして上げると ID が変わるので、そうしない。拡張機能はストアで自動で更新されるので、メッセージの形を変える版では、本体を先に配るなどの順番を決める（[設計書](browser-extension.md)の「メッセージ」）。
+4. `build/Kagitaba-extension-<版>.zip` もできる。アプリに同梱した拡張機能のうち、`tools/release.sh` の `files` に書いたファイルを入れ、manifest の `key` を除いたもので（拡張機能のファイルを増やしたら、`files` にも足す）、`key` から求めた ID が本体の許す ID と同じことと、拡張機能の版がアプリの版と同じことを確かめてから作る。Chrome ウェブストアの開発者ダッシュボードで、既存の Kagitaba のアイテムの「パッケージ」から、この zip を新しいパッケージとして上げ、審査に出す。新しいアイテムとして上げると ID が変わるので、そうしない。拡張機能はストアで自動で更新されるので、メッセージの形を変える版では、本体を先に配るなどの順番を決める（[設計書](browser-extension.md)の「メッセージ」）。
 
    同じ中身に署名した `build/Kagitaba-extension-<バージョン>.crx` もできる。`tools/make-crx.sh` が Chrome の `--pack-extension` で署名し、できた .crx について、公開鍵と ID が署名用の鍵のものであること、署名を検証できること、中身が zip に入れたファイルと同じことを確かめる。ストアのダッシュボードの「パッケージ」で「検証済み CRX アップロード」を有効にしたあとは、ストアは署名した .crx だけを受け付けるので、zip の代わりにこの .crx を上げる。有効にするときに貼る公開鍵は、`openssl pkey -in ~/.config/kagitaba/crx-signing-key.pem -pubout` で出す。
 
@@ -53,9 +53,9 @@
 
 アプリはビルドした Mac の CPU（`uname -m`、たとえば `arm64`）向けで、その CPU の Mac でだけ動く。dmg の名前の `<CPU>` はこれを示す。配布するのは Apple シリコンの Mac で作った `arm64` の dmg だけとし、Universal にはしない（2026-12-01 に決めた）。
 
-配る前に、アプリと取り込みコマンドの実行ファイルに、作業場所の絶対パス（ホームディレクトリ）が残っていないことを確かめ、残っていれば中止する。`build.sh` は、リンカーがデバッグ用の対応表（作業場所のパスを含む）を書かないよう `-Xlinker -S` を付け、Go の部分は `-trimpath` でビルドする。
+配る前に、アプリ、取り込みコマンド、Chrome のネイティブホストの実行ファイルに、作業場所の絶対パス（ホームディレクトリ）が残っていないことを確かめ、残っていれば中止する。`build.sh` は、リンカーがデバッグ用の対応表（作業場所のパスを含む）を書かないよう `-Xlinker -S` を付け、Go の部分は `-trimpath` でビルドする。
 
-dmg には、アプリと Applications への別名を置く。アプリの中には取り込みコマンド `agiledump` を `Contents/Helpers/` に同梱している。どちらの実行形式にも Hardened Runtime と時刻印を付けて署名する。
+dmg には、アプリと Applications への別名を置く。アプリの中には、取り込みコマンド `agiledump` と Chrome のネイティブホスト `kagitaba-chrome-host` を `Contents/Helpers/` に同梱している。3つの実行形式のどれにも Hardened Runtime と時刻印を付けて署名する。
 
 ## アイコンと dmg の画像
 

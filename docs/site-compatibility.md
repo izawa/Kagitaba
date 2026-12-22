@@ -11,10 +11,11 @@ Chrome 拡張機能のボタンに「!」が出て入力できなかったサイ
 | 送信先 | フォームの送信先が同じ HTTPS オリジンでない（`action` が別のオリジン、`javascript:` の URL など） | 入力できるログインフォームがありません |
 | GET | 送信の方法が POST でない。`method` を書いていないフォームは、`action` か、送信ボタンの `formmethod`・`formaction` を書いていれば、これに当たる。どれも書いていないフォームには入力する（設計の「スクリプトが送信するフォーム」） | 入力できるログインフォームがありません |
 | 欄の目印 | パスワードの欄も `autocomplete="username"` の欄もない（ユーザー名だけを尋ねる GUI で、`autocomplete="username"` がない場合を含む） | 入力できるログインフォームがありません |
-| 欄の組 | ユーザー名とパスワードの欄が一組だけ、という形でない。ユーザー名の欄を一つに決められない場合も含む | 入力できるログインフォームがありません |
+| 欄の組 | 「ユーザー名とパスワードが一つずつ」「ユーザー名だけ」「パスワードだけ」のどの形にも当たらない。ユーザー名の欄を一つに決められない場合も含む | 入力できるログインフォームがありません |
 | 新規 | パスワードの欄が `autocomplete="new-password"` である | 入力できるログインフォームがありません |
 | 見えない | 欄が見えない、編集できない、ほかの要素に隠れている | 入力できるログインフォームがありません |
 | iframe | フォームが iframe の中にある | 入力できるログインフォームがありません |
+| フォームなし | 欄がどの `<form>` にも関連付いていない | 入力できるログインフォームがありません |
 | 複数 | 条件に合うフォームが二つ以上ある | ログインフォームが複数あります |
 
 「入力できるログインフォームがありません」には複数の理由がまとまっているので、「!」の説明だけでは理由を一つに決められない。フォームの形を下の手順で確かめてから記録する。
@@ -30,18 +31,19 @@ Chrome 拡張機能のボタンに「!」が出て入力できなかったサイ
   forms: [...document.forms].map((f) => ({
     method: f.getAttribute("method"),
     action: f.getAttribute("action"),
-    fields: [...f.querySelectorAll("input, button")].map((e) => ({
+    fields: [...document.querySelectorAll("input, button")].filter((e) => e.form === f).map((e) => ({
       tag: e.tagName, type: e.type, name: e.name,
       autocomplete: e.getAttribute("autocomplete"),
       formaction: e.getAttribute("formaction"), formmethod: e.getAttribute("formmethod"),
-      visible: !!(e.offsetWidth || e.offsetHeight),
+      role: e.getAttribute("role"), disabled: e.matches(":disabled"), readOnly: !!e.readOnly,
+      hasSize: !!(e.offsetWidth || e.offsetHeight),
     })),
   })),
   outside: [...document.querySelectorAll("input")].filter((e) => !e.form).map((e) => ({ type: e.type, name: e.name })),
 })
 ```
 
-結果のうち、`method`、`action`、欄の `type` と `autocomplete`、iframe の数（`frames`）、フォームの外にある欄（`outside`）を記録に写す。実物のユーザー名やパスワードは記録に書かない。ユーザー名とパスワードを別の GUI で尋ねるページで、先の GUI を確かめるために値を入れる必要があるときは、確かめていないことを記録に残す。
+結果のうち、`method`、`action`、欄の `type` と `autocomplete`、iframe の数（`frames`）、フォームの外にある欄（`outside`）を記録に写す。`hasSize` は欄に大きさがあるかだけを示す。`true` でも、透明にされているか、画面の外にあるか、ほかの要素に隠れている欄には入力できないので、「見えない」かどうかはページを見て確かめる。実物のユーザー名やパスワードは記録に書かない。ユーザー名とパスワードを別の GUI で尋ねるページで、先の GUI を確かめるために値を入れる必要があるときは、確かめていないことを記録に残す。
 
 ## 記録
 

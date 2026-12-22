@@ -138,7 +138,7 @@ tools/chrome-check/build.sh register profile plain
 | `reply.prompt.mode`、`reply.prompt.choice` | 今回の方式と、選んだボタン（`approve` か `cancel`。自動で閉じたときは `timeout`） |
 | `reply.prompt.appActive`、`reply.prompt.windowKey` | 画面を出して0.5秒後に、承認役のアプリが前面だったか、画面がキーボードの入力を受けていたか。0.5秒より前に閉じると `measured` が `false` になる |
 | `reply.prompt.returnToPrevious` | 閉じたとき、前面だったアプリ（`frontmostBefore`）に前面を譲る要求をしたか。要求が受け付けられたことまでを示し、実際に戻ったかは示さない |
-| `chromeFocusAfterClose` | 拡張機能が応答を受けてから、ボタンを押したウインドウが最前面だと最初に確かめるまでの時間。ホストは画面が閉じてから応答するが、閉じてから応答が届くまでのあいだに戻った分は0になる |
+| `chromeFocusAfterClose` | `focused` は、ボタンを押したウインドウが10秒以内に最前面になったか。`waitedMs` は、拡張機能が応答を受けてから、最前面だと最初に確かめるまでのミリ秒数で、応答が届く前に戻っていれば0に近い値になる。10秒以内に確かめられなければ `10000` が入り、ウインドウが閉じられたときは `waitedMs` の代わりに `error` が入る |
 | `originalTabStillSelected` | ボタンを押したタブが、同じウインドウで選ばれたままか |
 
 ### 2-2. アプリを前に出さないパネル
