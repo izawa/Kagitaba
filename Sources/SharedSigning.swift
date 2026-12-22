@@ -64,22 +64,13 @@ struct SharedSigningStore: Sendable {
         @Sendable func fileURL(_ key: SharedKey) throws -> URL {
             guard SharedKey.isRecipient(key.recipient) else { throw SharedSigningError.invalidRecipient }
             try keys.ready()
-            return keys.directory.appendingPathComponent(key.recipient + ".signing")
+            return keys.directory.appendingPathComponent(key.fileStem + ".signing")
         }
         return SharedSigningStore(available: available, load: { key in
             let url = try fileURL(key)
-            let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard fd >= 0 else {
-                if errno == ENOENT { return nil }
-                throw SharedSigningError.read
-            }
-            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            var info = stat()
-            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-                  info.st_uid == getuid(), info.st_mode & 0o777 == 0o600, !VaultFile.aclAllows(fd),
-                  info.st_size > 0, info.st_size <= limit,
-                  let data = try? file.read(upToCount: Int(info.st_size) + 1), data.count == info.st_size
-            else { throw SharedSigningError.read }
+            let stored: Data?
+            do { stored = try PrivateFile.read(url, limit: limit) } catch { throw SharedSigningError.read }
+            guard let data = stored else { return nil }
             guard available() else { throw SharedSigningError.unavailable }
             do { return try restore(data) } catch { throw SharedSigningError.read }
         }, create: { key in
@@ -90,20 +81,9 @@ struct SharedSigningStore: Sendable {
             guard errno == ENOENT else { throw SharedSigningError.write }
             let (signer, data) = try generate()
             guard !data.isEmpty, data.count <= limit else { throw SharedSigningError.create }
-            // 一時ファイルに書いて同期してから、上書きしない link で名前を付ける。途中で止まっても、壊れた鍵のファイルを残さない。
-            let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(key.recipient).\(UUID().uuidString).partial")
-            defer { unlink(tmp.path) }
-            do {
-                try AttachmentFile.writeNewFile(at: tmp) { file in
-                    try file.write(contentsOf: data)
-                    try file.synchronize()
-                }
-            } catch { throw SharedSigningError.write }
-            guard link(tmp.path, url.path) == 0 else { throw errno == EEXIST ? SharedSigningError.existing : SharedSigningError.write }
-            let dir = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-            guard dir >= 0 else { throw SharedSigningError.write }
-            defer { close(dir) }
-            guard fsync(dir) == 0 else { throw SharedSigningError.write }
+            do { try PrivateFile.write(data, to: url, replacing: false) }
+            catch VaultError.exists { throw SharedSigningError.existing }
+            catch { throw SharedSigningError.write }
             return signer
         })
     }

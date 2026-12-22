@@ -35,6 +35,8 @@ enum VaultError: LocalizedError {
 
 enum VaultCodec {
     static let limit = 256 * 1024 * 1024
+    /// パスフレーズ、公開鍵の一覧、秘密鍵の大きさの上限（Bridge の KTTransform と同じ）。
+    static let argumentLimit = 65536
 
     static func transform(_ op: Int32, _ input: Data, _ argument: Data = Data()) throws -> Data {
         var output: UnsafeMutablePointer<UInt8>?

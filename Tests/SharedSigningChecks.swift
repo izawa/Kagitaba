@@ -6,7 +6,7 @@ extension RoundTrip {
     static func checkSharedSigning(in root: URL) throws {
         let keys = SharedKeyStore(root: root.appendingPathComponent("署名の試験", isDirectory: true))
         let pass = Data("架空の鍵のパスフレーズ".utf8)
-        let key = try keys.create(passphrase: pass).0
+        let key = try keys.create(.x25519, passphrase: pass).0
         let other = SharedKey(recipient: "age1" + String(repeating: "p", count: 58))
         let memory = SharedSigningStore.memory()
         require(memory.available(), "メモリ上で署名用の鍵を作れる")
@@ -95,7 +95,7 @@ extension RoundTrip {
         catch SharedSigningError.unavailable {}
         // Secure Enclave のある Mac では、試験用のフォルダに実際に鍵を作り、読み直して署名を検証する。
         if SecureEnclave.isAvailable {
-            let fresh = try keys.create(passphrase: pass).0
+            let fresh = try keys.create(.x25519, passphrase: pass).0
             let created = try enclave.create(fresh)
             let reloaded = try enclave.load(fresh)
             let signed = try reloaded!.sign(message)

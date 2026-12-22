@@ -32,8 +32,12 @@ struct SharedKeysView: View {
 
     private func keyRow(_ key: SharedKey) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            Text(key.kind.keyName).bold()
             Text("復号用の fingerprint " + key.displayFingerprint).font(.callout.monospaced()).textSelection(.enabled)
-            Text(key.recipient).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            // 量子耐性の公開鍵は約2,000文字あるので表示しない。「公開鍵をコピー」で全文を渡せる。
+            if key.kind == .x25519 {
+                Text(key.recipient).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             HStack {
                 Button("公開鍵をコピー") { model.copyMember(key) }.disabled(model.name.isEmpty)
                 Button("控えを書き出す…") { model.exportCopy(key) }
@@ -72,8 +76,10 @@ struct SharedKeysView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("共有保管庫を開くための復号用の鍵は、パスフレーズで暗号化されます。編集者は、この Mac で署名用の鍵も作ってください。")
                 .fixedSize(horizontal: false, vertical: true)
-            if model.keys.isEmpty {
+            if model.keys.isEmpty && model.unlistedFiles.isEmpty {
                 Text("鍵はまだありません。").foregroundStyle(.secondary)
+            } else if model.keys.isEmpty {
+                EmptyView()
             } else if model.keys.count == 1, let key = model.keys.first {
                 keyRow(key)
             } else {
@@ -82,6 +88,11 @@ struct SharedKeysView: View {
                 }
                 .scrollIndicators(.visible)
                 .frame(height: 320)
+            }
+            if !model.unlistedFiles.isEmpty {
+                Text("次の鍵のファイルは、公開鍵のファイル（.pub）が欠けているか壊れているため、一覧に出せません。「鍵のファイルを読み込む…」で、このファイルか控えを読み込み直してください。\n"
+                     + model.unlistedFiles.joined(separator: "\n"))
+                    .font(.callout).textSelection(.enabled).lineLimit(8).fixedSize(horizontal: false, vertical: true)
             }
             Form {
                 TextField("名前", text: $model.name)
@@ -109,6 +120,7 @@ struct SharedKeysView: View {
 
 private struct CreateKeyView: View {
     @ObservedObject var model: SharedKeysModel
+    @State private var kind = SharedKeyKind.postQuantum
     @State private var password = ""
     @State private var confirmation = ""
 
@@ -116,13 +128,19 @@ private struct CreateKeyView: View {
         let problem = VaultSession.newPassphraseProblem(password, confirmation: confirmation)
         VStack(alignment: .leading, spacing: 14) {
             Text("鍵を作る").font(.headline)
+            Picker("鍵の種類", selection: $kind) {
+                Text("量子耐性（推奨）").tag(SharedKeyKind.postQuantum)
+                Text("X25519").tag(SharedKeyKind.x25519)
+            }
+            Text("X25519 は、X25519 の鍵を使っている共有保管庫に加わるときだけ選んでください。どちらを使っているかは、担当者に確かめてください。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("鍵を暗号化するパスフレーズを決めてください。Touch ID に登録しても、2週間ごとに入力が必要です。忘れると、共有保管庫を開けなくなります。")
                 .fixedSize(horizontal: false, vertical: true)
             NewPassphraseFields(password: $password, confirmation: $confirmation, problem: problem)
             HStack {
                 Spacer()
                 Button("キャンセル") { model.creating = false }.keyboardShortcut(.cancelAction)
-                Button("作る") { model.create(password, confirmation: confirmation) }
+                Button("作る") { model.create(kind, password, confirmation: confirmation) }
                     .keyboardShortcut(.defaultAction).disabled(problem != nil)
             }
         }

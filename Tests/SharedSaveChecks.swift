@@ -19,8 +19,8 @@ extension RoundTrip {
         let pass = "鍵を守る架空の合言葉"
         let editorKeys = SharedKeyStore(root: root.appendingPathComponent("編集者の Mac", isDirectory: true))
         let viewerKeys = SharedKeyStore(root: root.appendingPathComponent("閲覧者の Mac", isDirectory: true))
-        let ka = try editorKeys.create(passphrase: Data(pass.utf8)).0
-        let kc = try viewerKeys.create(passphrase: Data(pass.utf8)).0
+        let ka = try editorKeys.create(.x25519, passphrase: Data(pass.utf8)).0
+        let kc = try viewerKeys.create(.x25519, passphrase: Data(pass.utf8)).0
         let secret = P256.Signing.PrivateKey()
         let signing = knownSigning(secret)
         _ = try signing.create(ka)

@@ -150,7 +150,8 @@ final class VaultSession: ObservableObject {
     /// 「メンバーを確認…」のシートを出しているあいだ。
     @Published var showingMembers = false
     /// 選んでいるファイルが共有用の保管庫か。解錠の欄の文面を変える。
-    @Published private(set) var selectedShared = false
+    @Published private(set) var selectedKind: SharedKeyKind?
+    var selectedShared: Bool { selectedKind != nil }
     /// 保管庫を書き換えてよいか。共有用の保管庫は、第2段階では全員が閲覧のみで開く（docs/sharing.md の「実装の順番と公開」）。
     var canModify: Bool { shared == nil || editing != nil }
     /// 個人用の保管庫を開いているか、何も開いていないか。別名で保存、パスフレーズの変更、保管庫のパスでの Touch ID の登録は、
@@ -355,7 +356,7 @@ final class VaultSession: ObservableObject {
                     return (created, SHA256.hash(data: cipher), synced)
                 }.value
                 url = target
-                selectedShared = false
+                selectedKind = nil
                 document = created
                 version = digest
                 key = secret
@@ -409,11 +410,17 @@ final class VaultSession: ObservableObject {
         guard canClose() else { return }
         lock()
         url = selected
-        selectedShared = (try? FileHandle(forReadingFrom: selected)).flatMap { handle in
-            defer { try? handle.close() }
-            return try? handle.read(upToCount: 32)
-        }.map(SharedVault.isShared) ?? false
+        selectedKind = nil
+        detectKind()
         refreshEnrollmentState()
+    }
+
+    /// 選んでいるファイルの先頭を読み、共有用の保管庫か、どの種類の鍵で開くかを見分ける。読めなければ、前の判定を残す。
+    private func detectKind() {
+        guard let url, let handle = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: SharedVault.headLength) else { return }
+        selectedKind = SharedVault.kind(of: head)
     }
 
     private enum Opened { case personal(VaultDocument), shared(SharedVault, SharedEditing?) }
@@ -442,7 +449,13 @@ final class VaultSession: ObservableObject {
                                                signing: SharedSigningStore, only: SharedKey? = nil) throws -> (SharedVault, SharedEditing?) {
         var viewer: SharedVault?
         var stranger = false
-        for key in try keys.keys() where only == nil || key == only {
+        // 種類の違う鍵では開けないので、保管庫と同じ種類の鍵だけを試す。
+        guard let kind = SharedVault.kind(of: ciphertext) else { throw SharedVaultError.format }
+        let candidates = try keys.keys().filter { $0.kind == kind }
+        guard !candidates.isEmpty else {
+            throw try kind == .postQuantum && !keys.unlistedFiles().isEmpty ? SharedVaultError.unlistedKey : SharedVaultError.noKeyOfKind(kind)
+        }
+        for key in candidates where only == nil || key == only {
             guard let identity = try? keys.identity(of: key, passphrase: passphrase),
                   let plain = try? VaultCodec.transform(8, ciphertext, identity) else { continue }
             let vault = try SharedVault(plain)
@@ -555,6 +568,7 @@ final class VaultSession: ObservableObject {
         guard document == nil, self.url == url else { return }
         self.editing = editing
         sharedVault = vault
+        selectedKind = vault.keyKind
         shared = SharedVaultInfo(vault, editable: editing != nil)
         document = vault.document
         version = digest
@@ -624,6 +638,9 @@ final class VaultSession: ObservableObject {
                 }
             } catch {
                 guard lockRequests == generation, self.url == url else { return }
+                // ロックしているあいだに、鍵の種類が切り替わった保管庫が同期されていることがある。
+                detectKind()
+                refreshEnrollmentState()
                 // 登録したパスフレーズで開けなくても登録は消さない。パスフレーズで開いたときに、更新するかたずねる。
                 if sharedKey != nil, case SharedVaultError.noKey = error {
                     message = Self.sharedEnrollmentUnusable
@@ -708,23 +725,36 @@ final class VaultSession: ObservableObject {
     /// 自分の鍵で復号し、組み立てた中身と同じかを確かめてから、記録を進める。確かめられなければ記録を進めない。
     /// roster を渡すと、名簿と編集者を変えた世代にする。done は保存できたときに出す文面。
     /// 保存のあと、この Mac が編集者のままかを判定し直す。自分の署名用の鍵を入れ替えたときは閲覧のみに切り替わる。
-    private func persistShared(_ doc: VaultDocument, roster: ValidatedRoster? = nil, done: ((SharedVault) -> String)? = nil) {
+    /// switching を渡すと、量子耐性の鍵に切り替える世代にする。署名は今の鍵で行い、読み戻しと次の保存からは新しい鍵を使う。
+    private func persistShared(_ doc: VaultDocument, roster: ValidatedRoster? = nil, switching: SharedSwitch? = nil,
+                               done: ((SharedVault) -> String)? = nil) {
         guard let editing, let vault = sharedVault, let url, let version else { return }
-        let passphrase = key, keys = sharedKeys, trustStore = sharedTrust, signing = sharedSigning
+        let passphrase = switching?.passphrase ?? key, myKey = switching?.key ?? editing.key
+        let keys = sharedKeys, trustStore = sharedTrust, signing = sharedSigning
         let storage = SharedVaultStorage(root: sharedKeys.root, vaultID: vault.vaultID)
         busy = true
         busyMessage = "署名して保存しています"
         Task {
-            defer { finishBusy() }
+            defer {
+                finishBusy()
+                if switching != nil { closeIfReplaced() }
+            }
             do {
                 let (next, nextEditing, digest, synced) = try await Task.detached(priority: .userInitiated) {
-                    let identity = try keys.identity(of: editing.key, passphrase: passphrase)
+                    let identity = try keys.identity(of: myKey, passphrase: passphrase)
                     let plain = try vault.appending(content: doc.sharedContent(), roster: roster, signer: editing.member.id, sign: editing.signer.sign)
                     // 復号した保管庫の上限（docs/format.md）。管理用の行と履歴も含めて確かめる。
                     guard plain.count <= 255 * 1024 * 1024 else { throw VaultError.attachmentCapacity }
                     let next = try SharedVault(plain)
-                    let nextEditing = Self.editing(next, key: editing.key, signing: signing)
-                    let cipher = try VaultCodec.transform(7, plain, Data(next.members.map(\.recipient).joined(separator: "\n").utf8))
+                    let nextEditing = Self.editing(next, key: myKey, signing: signing)
+                    let cipher = try VaultCodec.transform(7, plain, SharedVault.recipientList(next.members))
+                    // 切り替えでは、本体を置き換える前に、新しい鍵で開けて、続けて編集できることを確かめる。
+                    // 置き換えたあとで失敗すると、担当者が保管庫を開けなくなるか、編集者がいなくなる。
+                    if switching != nil {
+                        guard nextEditing != nil else { throw SharedVaultError.noSigner }
+                        guard try keys.keys().contains(myKey) else { throw SharedVaultError.unlistedKey }
+                        guard (try? VaultCodec.transform(8, cipher, identity)) == plain else { throw VaultError.seal }
+                    }
                     // check と commit は同じロックの中で呼ばれるので、check で確かめた記録を commit でも使う。
                     var previous: SharedTrustRecord?
                     let outcome = try VaultFile.writeShared(cipher, to: url, expected: version, storage: storage, check: {
@@ -744,6 +774,12 @@ final class VaultSession: ObservableObject {
                 dirty = false
                 self.editing = nextEditing
                 shared = SharedVaultInfo(next, editable: nextEditing != nil)
+                if let switching {
+                    key.resetBytes(in: 0..<key.count)
+                    key = switching.passphrase
+                    selectedKind = next.keyKind
+                    refreshEnrollmentState()
+                }
                 var text = done?(next) ?? ""
                 if nextEditing == nil {
                     // 編集者でなくなった。保存と再開に使う鍵のパスフレーズと、「Touch ID で戻る」の鍵を残さない。
@@ -765,6 +801,17 @@ final class VaultSession: ObservableObject {
                 fail(SharedVaultError.backup)
             } catch { fail(error) }
         }
+    }
+
+    /// 切り替えの保存で本体を置き換えたあとに失敗したとき、保管庫を閉じて、新しい鍵で開き直してもらう。
+    /// 開いたままだと、古い鍵と古い世代で編集を続けられてしまう。名簿を変えるときは未保存の編集がないので、閉じても失うものはない。
+    private func closeIfReplaced() {
+        guard let vault = sharedVault, vault.keyKind == .x25519 else { return }
+        detectKind()
+        guard selectedKind == .postQuantum else { return }
+        let reason = message
+        lock()
+        message = (reason.map { $0 + "\n" } ?? "") + "ファイルは量子耐性の鍵で暗号化されています。新しい鍵のパスフレーズで開き直してください。"
     }
 
     /// 「メンバーを変更…」と「バックアップから項目を取り込む…」のシート。どちらも確定すると、すぐ新しい世代として保存する。
@@ -808,15 +855,42 @@ final class VaultSession: ObservableObject {
     /// 今の名簿を、編集用の形で返す。
     func rosterForEditing() -> SharedRoster? { sharedVault.map { SharedRoster($0) } }
 
+    /// 量子耐性の鍵に切り替えるときの、担当者の新しい鍵。パスフレーズで開けることと、署名用の鍵で署名できることを確かめてある。
+    struct SharedSwitch: Sendable {
+        let key: SharedKey
+        let passphrase: Data
+        let signingKey: Data
+    }
+
+    /// 切り替え先に選べる、署名用の鍵のある量子耐性の鍵。
+    func keysForSwitching() -> [SharedKey] { keysForCreatingShared().filter { $0.kind == .postQuantum } }
+
+    /// 切り替え先の鍵を確かめる。名簿の編集中に確かめ、パスフレーズの誤りで、集めた公開鍵の入力がむだにならないようにする。
+    func prepareSwitch(to key: SharedKey, passphrase: String) async throws -> SharedSwitch {
+        let secret = Data(passphrase.utf8), keys = sharedKeys, signing = sharedSigning
+        return try await Task.detached(priority: .userInitiated) {
+            do { _ = try keys.identity(of: key, passphrase: secret) } catch VaultError.unlock { throw SharedVaultError.wrongKeyPassphrase }
+            guard let signer = try signing.load(key) else { throw SharedVaultError.noSigner }
+            let message = Data("Kagitaba signing key check".utf8)
+            guard let signature = try? P256.Signing.ECDSASignature(rawRepresentation: signer.sign(message)),
+                  let publicKey = try? P256.Signing.PublicKey(x963Representation: signer.publicKey),
+                  publicKey.isValidSignature(signature, for: message) else { throw SharedSigningError.sign }
+            return SharedSwitch(key: key, passphrase: secret, signingKey: signer.publicKey)
+        }.value
+    }
+
     /// 名簿の変更を確かめて保存する。確かめられなければ、その理由を返す（シートは閉じない）。
-    func commitRoster(_ roster: SharedRoster) -> String? {
+    /// 量子耐性の鍵に切り替えるときは、自分の新しい鍵を switching に渡す。
+    func commitRoster(_ roster: SharedRoster, switching: SharedSwitch? = nil) -> String? {
         guard operationValid(.members), let editing, let vault = sharedVault, let doc = document else { return nil }
         do {
-            let validated = try roster.validated(against: vault, signerID: editing.member.id, signerKey: editing.signer.publicKey)
+            let validated = try roster.validated(against: vault, signerID: editing.member.id, signerKey: editing.signer.publicKey,
+                                                 newKey: switching?.key)
             let paused = roster.needsSavePause(from: SharedRoster(vault), me: editing.member.id)
             endSharedOperation()
-            persistShared(doc, roster: validated) { next in
-                "名簿を変更し、第\(next.latest.generation)世代を保存しました。"
+            persistShared(doc, roster: validated, switching: switching) { next in
+                (switching == nil ? "名簿を変更し、" : "量子耐性の鍵に切り替え、")
+                    + "第\(next.latest.generation)世代を保存しました。"
                     + (paused && next.latest.editors.contains { $0.id != editing.member.id }
                         ? "同期が終わったら、ほかの編集者に開き直してもらい、確認用の文字列（\(next.confirmation)）が一致してから、保存を再開してもらってください。"
                         : "この保管庫を初めて開く人には、確認用の文字列（\(next.confirmation)）を対面か通話で伝えてください。")
@@ -837,21 +911,28 @@ final class VaultSession: ObservableObject {
         }
     }
 
+    /// バックアップを開くのに選べる鍵。鍵を入れ替える前のバックアップは、そのときの鍵でないと開けない。
+    var backupKeys: [SharedKey] { (try? sharedKeys.keys()) ?? [] }
+    /// 開いている保管庫に使っている、自分の復号用の鍵。
+    var currentSharedKey: SharedKey? { editing?.key }
+
     /// バックアップを自分の鍵で開き、今の履歴の途中の世代であることを確かめて、取り込み元にする。この Mac の記録は変えない。
-    func loadBackup(_ name: String) {
+    /// old には、鍵を入れ替える前のバックアップを開く鍵とパスフレーズを渡す。省けば、保管庫を開いている鍵を使う。
+    func loadBackup(_ name: String, old: (key: SharedKey, passphrase: String)? = nil) {
         guard operationValid(.backups), let editing, let vault = sharedVault else { return }
-        let passphrase = key, keys = sharedKeys, trustStore = sharedTrust, generation = lockRequests
+        let backupKey = old?.key ?? editing.key, passphrase = old.map { Data($0.passphrase.utf8) } ?? key
+        let keys = sharedKeys, trustStore = sharedTrust, generation = lockRequests
         let storage = SharedVaultStorage(root: sharedKeys.root, vaultID: vault.vaultID)
+        importProblem = nil
         busy = true
         busyMessage = "バックアップを確かめています"
         Task {
             defer { finishBusy() }
             do {
                 let backup = try await Task.detached(priority: .userInitiated) { () throws -> SharedVault in
-                    let identity = try keys.identity(of: editing.key, passphrase: passphrase)
                     let cipher = try storage.readBackup(name)
-                    // 復号用の鍵を入れ替えたあとは、古いバックアップを今の鍵で開けない。
-                    guard let plain = try? VaultCodec.transform(8, cipher, identity) else { throw SharedVaultError.invalidBackup }
+                    guard let identity = try? keys.identity(of: backupKey, passphrase: passphrase),
+                          let plain = try? VaultCodec.transform(8, cipher, identity) else { throw SharedVaultError.backupKey }
                     let backup = try SharedVault(plain)
                     try vault.validateBackup(backup)
                     // 開いている世代が、この Mac の記録と同じであること（ほかの Kagitaba が記録を進めていないこと）。
@@ -861,8 +942,9 @@ final class VaultSession: ObservableObject {
                 guard lockRequests == generation, sharedOperation == .backups else { return }
                 backupSource = backup
             } catch {
-                guard lockRequests == generation else { return }
-                message = error.localizedDescription
+                // 取りやめた操作の失敗は出さない。
+                guard lockRequests == generation, sharedOperation == .backups else { return }
+                importProblem = error.localizedDescription
             }
         }
     }
@@ -963,7 +1045,8 @@ final class VaultSession: ObservableObject {
                 result = try await Task.detached(priority: .userInitiated) { () throws -> ImportResult in
                     let result = try doc.importing(from: source, selections: selections, mode: mode)
                     // 保存する前に、管理用の行と履歴を含めた大きさの見込みを確かめ、選び直せるようにする。
-                    let estimate = try result.document.sharedContent().count + vault.headerLine.count + vault.signedLines.count + 64 * 1024
+                    let estimate = try result.document.sharedContent().count + vault.headerLine.count + vault.signedLines.count
+                        + SharedVault.recipientList(vault.members).count + 64 * 1024
                     guard estimate <= 255 * 1024 * 1024 else { throw VaultError.attachmentCapacity }
                     return result
                 }.value
@@ -994,9 +1077,10 @@ final class VaultSession: ObservableObject {
     }
     func cancelCreateShared() { creatingShared = false }
 
-    /// 署名用の鍵のある、この Mac の鍵。「共有保管庫を作る…」で選べる鍵。
+    /// 署名用の鍵のある、この Mac の鍵。「共有保管庫を作る…」で選べる鍵。勧める量子耐性の鍵を先に並べる。
     func keysForCreatingShared() -> [SharedKey] {
-        ((try? sharedKeys.keys()) ?? []).filter { (try? sharedSigning.load($0)) != nil }
+        let keys = ((try? sharedKeys.keys()) ?? []).filter { (try? sharedSigning.load($0)) != nil }
+        return keys.filter { $0.kind == .postQuantum } + keys.filter { $0.kind == .x25519 }
     }
 
     func createSharedVault(key sharedKey: SharedKey, passphrase: String, name: String, email: String) {
@@ -1013,7 +1097,7 @@ final class VaultSession: ObservableObject {
         guard panel.runModal() == .OK, let target = panel.url else { return }
         lock()
         url = target
-        selectedShared = true
+        selectedKind = sharedKey.kind
         refreshEnrollmentState()
         let generation = lockRequests
         busy = true
@@ -1564,13 +1648,17 @@ final class VaultSession: ObservableObject {
     }
 
     /// 「自分の鍵を管理…」で鍵の登録を変えたとき。
-    func refreshUnlockOptions() { refreshEnrollmentState() }
+    func refreshUnlockOptions() {
+        if document == nil { detectKind() }
+        refreshEnrollmentState()
+    }
 
     /// 共有用の保管庫を選んでいるときは、保管庫のパスの登録を見ず、この Mac の鍵ごとの登録を見る。
     private func refreshEnrollmentState() {
         enrollmentEnteredAt = selectedShared ? nil : url.flatMap { (try? enrollments.enteredAt(.personal($0))) ?? nil }
+        // 保管庫と同じ種類の鍵だけを候補にする。
         sharedUnlockKeys = !selectedShared ? [] : ((try? sharedKeys.keys()) ?? []).filter { key in
-            (try? enrollments.enteredAt(.sharedKey(key))).flatMap { $0 }.map { Enrollments.isFresh($0, now: now()) } == true
+            key.kind == selectedKind && (try? enrollments.enteredAt(.sharedKey(key))).flatMap { $0 }.map { Enrollments.isFresh($0, now: now()) } == true
         }
     }
 
@@ -1633,6 +1721,8 @@ final class VaultSession: ObservableObject {
         search = ""
         shelf = .items
         message = nil
+        // 開いているあいだに、鍵の種類が切り替わった保管庫が同期されていることがある。
+        detectKind()
         refreshEnrollmentState()
     }
 

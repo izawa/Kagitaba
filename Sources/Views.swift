@@ -55,7 +55,7 @@ struct VaultView: View {
                             Text(EnrollmentStore.expired).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(width: 340)
                         }
                         if session.selectedShared {
-                            Text("共有保管庫です。自分の鍵のパスフレーズを入力してください。").foregroundStyle(.secondary)
+                            Text("共有保管庫です。自分の鍵（\(session.selectedKind?.title ?? "")）のパスフレーズを入力してください。").foregroundStyle(.secondary)
                         }
                         SecureField(session.selectedShared ? "鍵のパスフレーズ" : "アーカイブ用のパスフレーズ", text: passwordInput)
                             .textFieldStyle(.roundedBorder).frame(width: 300).onSubmit { unlock() }
@@ -284,7 +284,7 @@ private struct MembersView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(member.name)（\(member.isEditor ? "編集者" : "閲覧者")）").bold()
                             if !member.email.isEmpty { Text(member.email).font(.callout) }
-                            Text("fingerprint " + SharedKey(recipient: member.recipient).displayFingerprint)
+                            Text("\(SharedKey(recipient: member.recipient).kind.title)　fingerprint " + SharedKey(recipient: member.recipient).displayFingerprint)
                                 .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
@@ -365,7 +365,7 @@ private struct CreateSharedView: View {
             } else {
                 Form {
                     Picker("鍵", selection: $selected) {
-                        ForEach(keys) { key in Text("fingerprint " + key.displayFingerprint.prefix(17)).tag(Optional(key)) }
+                        ForEach(keys) { key in Text("\(key.kind.title)　fingerprint " + key.displayFingerprint.prefix(17)).tag(Optional(key)) }
                     }
                     TextField("名前", text: $name)
                     TextField("メールアドレス", text: $email)

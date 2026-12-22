@@ -98,8 +98,8 @@ extension RoundTrip {
         let store = SharedKeyStore(root: root.appendingPathComponent("共有の鍵の登録", isDirectory: true))
         let password = "鍵を守る架空の合言葉"
         let secret = Data(password.utf8)
-        let key = try store.create(passphrase: secret).0
-        let other = try store.create(passphrase: secret).0
+        let key = try store.create(.x25519, passphrase: secret).0
+        let other = try store.create(.x25519, passphrase: secret).0
         let file = store.fileURL(for: key)
         let account = "shared-key:" + key.fingerprint
         require(EnrollmentTarget.sharedKey(key).account == account && key.fingerprint.count == 64, "共有用の登録先には fingerprint の全桁を使う")

@@ -6,6 +6,8 @@ import Security
 enum SharedVaultError: LocalizedError, Equatable {
     case invalidBackup, personalOnly, sameVault
     case format, signature, notMember, noKey, record, typedOnly, recordChanged, staleRecord, staleRoster, rosterBusy, readBack, noSigner, soleEditor, backup
+    case mixedKinds, tooManyMembers, backupKey, wrongKeyPassphrase, unlistedKey, switchRoster
+    case noKeyOfKind(SharedKeyKind)
     case rosterChanged, noEditors, memberID, signerChanged, duplicateRecipient, duplicateSigningKey
     case rollback(file: Int, recorded: Int)
     case conflict(generation: Int)
@@ -18,6 +20,17 @@ enum SharedVaultError: LocalizedError, Equatable {
         case .signerChanged: return "自分を編集者から外したり、自分の復号用の公開鍵を変更したりすることはできません。"
         case .duplicateRecipient: return "同じ復号用の公開鍵を複数のメンバーに登録できません。"
         case .duplicateSigningKey: return "同じ署名用の公開鍵を複数の編集者に登録できません。"
+        case .mixedKinds: return "X25519 の鍵と量子耐性の鍵は、1つの保管庫で一緒に使えません。全員の復号用の公開鍵を同じ種類にそろえてください。"
+        case .tooManyMembers: return "メンバー全員の公開鍵を合わせた大きさが、1つの保管庫で扱える上限（64 KiB）を超えます。量子耐性の鍵では33人、X25519 の鍵では1,024人までです。"
+        case .backupKey: return "このバックアップを開けません。保存したときに使っていた鍵を選び、その鍵のパスフレーズを入力してください。"
+        case .unlistedKey:
+            return "量子耐性の鍵のファイルはありますが、公開鍵のファイル（.pub）が欠けているか壊れているため、使えません。"
+                + "「ファイル」→「共有保管庫」→「自分の鍵を管理…」→「鍵のファイルを読み込む…」で、鍵のファイルか控えを読み込み直してください。"
+        case .switchRoster: return "量子耐性の鍵への切り替えと一緒に、メンバーの追加、削除、役割の変更はできません。別々に保存してください。"
+        case .wrongKeyPassphrase: return "鍵を確認できませんでした。選んだ鍵のパスフレーズを確かめてください。"
+        case .noKeyOfKind(let kind):
+            return "この共有保管庫を開くには、\(kind.keyName)が必要ですが、この Mac にはありません。"
+                + "「ファイル」→「共有保管庫」→「自分の鍵を管理…」で、\(kind.keyName)を作るか、控えを読み込んでください。作った鍵は、担当者に名簿へ入れてもらってください。"
         case .personalOnly: return "共有用の保管庫からは取り込めません。個人用の保管庫を選んでください。"
         case .sameVault: return "開いている共有保管庫そのものは取り込めません。個人用の保管庫を選んでください。"
         case .invalidBackup: return "このバックアップは、開いている共有保管庫の履歴に含まれる過去の世代ではありません。"
@@ -71,7 +84,7 @@ struct SharedEditor: Codable, Equatable, Sendable {
     let key: String
 }
 
-/// 名簿の1人。recipient は X25519 の公開鍵（age1…）。
+/// 名簿の1人。recipient は復号用の公開鍵（age1… か age1pq1…）。
 struct SharedMember: Codable, Equatable, Sendable {
     let id, name, email, role, recipient: String
     var isEditor: Bool { role == "editor" }
@@ -102,10 +115,21 @@ struct SharedVault {
 
     static let domain = Data("Kagitaba shared vault revision v1".utf8) + [0]
 
-    /// age のヘッダーの最初の区間が X25519 なら、共有用の保管庫として開く。
-    static func isShared(_ ciphertext: Data) -> Bool {
-        ciphertext.starts(with: Data("age-encryption.org/v1\n-> X25519 ".utf8))
+    /// 種類を見分けるのに読む、ファイルの先頭の長さ。
+    static let headLength = 64
+
+    /// age のヘッダーの最初の区間から、宛先の鍵の種類を見分ける。共有用の保管庫でなければ nil。
+    static func kind(of ciphertext: Data) -> SharedKeyKind? {
+        SharedKeyKind.allCases.first { ciphertext.starts(with: Data("age-encryption.org/v1\n-> \($0.stanza) ".utf8)) }
     }
+
+    static func isShared(_ ciphertext: Data) -> Bool { kind(of: ciphertext) != nil }
+
+    /// 名簿の全員に宛てて暗号化するときに、Bridge に渡す公開鍵の一覧。
+    static func recipientList(_ members: [SharedMember]) -> Data { Data(members.map(\.recipient).joined(separator: "\n").utf8) }
+
+    /// 名簿の全員が使う鍵の種類。読み込むときに、全員が同じ種類であることを確かめてある。
+    var keyKind: SharedKeyKind { SharedKey(recipient: members[0].recipient).kind }
 
     private struct Kind: Decodable { let kind: String }
     private struct Header: Decodable { let kind: String; let schema: Int; let vault_id: String }
@@ -215,6 +239,7 @@ struct SharedVault {
 
     private static func validMembers(_ members: [SharedMember]) -> Bool {
         !members.isEmpty && Set(members.map(\.id)).count == members.count && Set(members.map(\.recipient)).count == members.count
+            && Set(members.map { SharedKey.kind(of: $0.recipient) }).count == 1
             && members.allSatisfy { !$0.id.isEmpty && SharedMemberInvitation.isSingleLine($0.id) && ["editor", "viewer"].contains($0.role)
                 && SharedKey.isRecipient($0.recipient) && (try? SharedMemberInvitation.validateContact(name: $0.name, email: $0.email)) != nil }
     }

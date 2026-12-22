@@ -7,7 +7,7 @@ struct SharedTestKey {
     let recipient: String
 
     init() throws {
-        let pair = try VaultCodec.transform(6, Data()).split(separator: 0x0A)
+        let pair = try VaultCodec.transform(6, Data(), Data("x25519".utf8)).split(separator: 0x0A)
         identity = Data(pair[0])
         recipient = String(decoding: pair[1], as: UTF8.self)
     }

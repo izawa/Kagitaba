@@ -91,11 +91,11 @@ a{color:inherit;text-underline-offset:3px}
 </article>
 <article>
 <h2>共有用の保管庫 <small>現行形式・3人の例</small></h2>
-<div class="entry"><svg><use href="#key"/></svg><div><b>各自の Mac に置く秘密鍵ファイル（別の .age）</b><br>共有フォルダの外に置き、パスフレーズで X25519 秘密鍵を取り出します。編集者は、署名用の P-256 の鍵も Mac の Secure Enclave に持ちます。</div></div>
+<div class="entry"><svg><use href="#key"/></svg><div><b>各自の Mac に置く秘密鍵ファイル（別の .age）</b><br>共有フォルダの外に置き、パスフレーズで復号用の秘密鍵を取り出します。編集者は、署名用の P-256 の鍵も Mac の Secure Enclave に持ちます。</div></div>
 <div class="down">↓</div>
 <section class="file">
 <div class="label">共有する .age ファイル<small>1 FILE</small></div>
-<div class="head"><b>age ヘッダー</b>　各人の公開鍵（X25519）で同じ K を包む
+<div class="head"><b>age ヘッダー</b>　各人の公開鍵で同じ K を包む（全員が量子耐性の鍵か、全員が X25519 の鍵）
 <div class="wrap">
 <div class="packet"><svg><use href="#mail"/></svg>A さん用 K</div>
 <div class="packet"><svg><use href="#mail"/></svg>B さん用 K</div>

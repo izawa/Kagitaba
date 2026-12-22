@@ -45,6 +45,9 @@ struct SharedRoster: Equatable, Sendable {
         if let index = members.firstIndex(where: { $0.id == id }) { members[index].recipient = recipient }
     }
 
+    /// メンバーの ID と、編集者かどうか。
+    var roles: [String: Bool] { Dictionary(members.map { ($0.id, $0.isEditor) }, uniquingKeysWith: { first, _ in first }) }
+
     /// original の名簿で認めていた権限のうち、この名簿で取り消すもの。
     /// ほかの編集者が同期の前に古い名簿で保存すると、取り消しが効かないファイルができる（docs/sharing.md の「保存と競合」）。
     struct Revocation: Equatable {
@@ -71,7 +74,9 @@ struct SharedRoster: Equatable, Sendable {
         original.members.contains { $0.isEditor && $0.id != me } && !revocation(from: original).isEmpty
     }
 
-    func validated(against vault: SharedVault, signerID: String, signerKey: Data) throws -> ValidatedRoster {
+    /// 名簿を確かめる。署名する人は、自分の復号用の公開鍵を変えられない（保存のあとの読み戻しに、開いた鍵を使うため）。
+    /// X25519 の保管庫を量子耐性の鍵に切り替えるときだけ、newKey に渡した自分の新しい鍵に変えられる。
+    func validated(against vault: SharedVault, signerID: String, signerKey: Data, newKey: SharedKey? = nil) throws -> ValidatedRoster {
         guard originalDigest == vault.latest.digest else { throw SharedVaultError.rosterChanged }
         guard !members.isEmpty, members.contains(where: \.isEditor) else { throw SharedVaultError.noEditors }
         guard members.allSatisfy({ !$0.id.isEmpty }), Set(members.map(\.id)).count == members.count else {
@@ -79,8 +84,13 @@ struct SharedRoster: Equatable, Sendable {
         }
         guard let signer = vault.latest.editors.first(where: { $0.id == signerID }),
               Data(base64Encoded: signer.key) == signerKey else { throw SharedVaultError.noSigner }
+        if let newKey {
+            guard vault.keyKind == .x25519, newKey.kind == .postQuantum else { throw SharedVaultError.signerChanged }
+            // 切り替えでは、メンバーと役割を変えない。鍵のそろわない人を、確かめないまま外したり閲覧者にしたりしないため。
+            guard roles == SharedRoster(vault).roles else { throw SharedVaultError.switchRoster }
+        }
         guard let current = members.first(where: { $0.id == signerID }), current.isEditor,
-              current.recipient == vault.members.first(where: { $0.id == signerID })?.recipient else {
+              current.recipient == newKey?.recipient ?? vault.members.first(where: { $0.id == signerID })?.recipient else {
             throw SharedVaultError.signerChanged
         }
 
@@ -99,6 +109,9 @@ struct SharedRoster: Equatable, Sendable {
             roster.append(SharedMember(id: member.id, name: member.name, email: member.email,
                                        role: member.isEditor ? "editor" : "viewer", recipient: member.recipient))
         }
+        guard Set(roster.map { SharedKey.kind(of: $0.recipient) }).count == 1 else { throw SharedVaultError.mixedKinds }
+        // 1つのファイルの宛先は、復号するときに age が1,024人までに限る。
+        guard roster.count <= 1024, SharedVault.recipientList(roster).count <= VaultCodec.argumentLimit else { throw SharedVaultError.tooManyMembers }
         return ValidatedRoster(members: roster, editors: editors, originalDigest: originalDigest, signerID: signerID)
     }
 }

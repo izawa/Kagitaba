@@ -27,7 +27,7 @@ extension RoundTrip {
         let key = P256.Signing.PrivateKey()
         let sign = { (message: Data) in try key.signature(for: message).rawRepresentation }
         func recipient() throws -> String {
-            let pair = try VaultCodec.transform(6, Data())
+            let pair = try VaultCodec.transform(6, Data(), Data("x25519".utf8))
             return String(decoding: pair.split(separator: 10)[1], as: UTF8.self)
         }
         let editor = ("A", "editor", try recipient())

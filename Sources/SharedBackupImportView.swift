@@ -6,6 +6,11 @@ struct SharedBackupImportView: View {
     @State private var names: [String] = []
     /// 選んだ項目の行番号。項目を選ぶと、その項目の添付もまとめて取り込む。
     @State private var selected: Set<Int> = []
+    /// バックアップを開く鍵。鍵を入れ替える前のバックアップでは、そのときの鍵を選んでもらう。
+    @State private var key: SharedKey?
+    @State private var password = ""
+
+    private var usesOldKey: Bool { key != session.currentSharedKey }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -22,12 +27,21 @@ struct SharedBackupImportView: View {
                 }.scrollIndicators(.visible).frame(height: 260)
             } else {
                 Text("この Mac のバックアップを選んでください。新しい順に並んでいます。").fixedSize(horizontal: false, vertical: true)
+                Picker("開く鍵", selection: $key) {
+                    ForEach(session.backupKeys) { key in
+                        Text("\(key.kind.title)　fingerprint \(key.displayFingerprint.prefix(17))" + (key == session.currentSharedKey ? "（今の鍵）" : ""))
+                            .tag(Optional(key))
+                    }
+                }
+                if usesOldKey { SecureField("選んだ鍵のパスフレーズ", text: $password).textFieldStyle(.roundedBorder) }
+                Text("自分の鍵を入れ替える前のバックアップは、そのときに使っていた鍵で開いてください。").font(.callout).foregroundStyle(.secondary)
                 if names.isEmpty { Text("バックアップはありません。").foregroundStyle(.secondary) }
                 List(names, id: \.self) { name in
                     HStack {
                         Text(name).font(.callout.monospaced())
                         Spacer()
-                        Button("開く") { session.loadBackup(name) }.disabled(session.busy)
+                        Button("開く") { session.loadBackup(name, old: usesOldKey ? key.map { ($0, password) } : nil) }
+                            .disabled(session.busy || (usesOldKey && password.isEmpty))
                     }
                 }.scrollIndicators(.visible).frame(height: 260)
             }
@@ -47,6 +61,8 @@ struct SharedBackupImportView: View {
             }
         }
         .padding(24).frame(width: 560)
-        .onAppear { names = session.sharedBackupNames() }
+        .onAppear { names = session.sharedBackupNames(); key = session.currentSharedKey }
+        .onChange(of: key) { password = "" }
+        .onDisappear { password = "" }
     }
 }

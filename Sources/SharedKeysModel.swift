@@ -25,6 +25,8 @@ final class SharedKeysModel: ObservableObject {
     }
 
     @Published private(set) var keys: [SharedKey] = []
+    /// 公開鍵のファイルが欠けていて、一覧に出せない鍵のファイルの名前。
+    @Published private(set) var unlistedFiles: [String] = []
     @Published private(set) var enrollmentStatus: [SharedKey: EnrollmentStatus] = [:]
     /// 署名用の公開鍵だけを残す。読み込みに失敗した鍵には、作成ボタンの代わりに理由を表示する。
     @Published private(set) var signingKeys: [SharedKey: Result<Data, Error>] = [:]
@@ -59,8 +61,12 @@ final class SharedKeysModel: ObservableObject {
     }
 
     func refresh() {
-        do { keys = try store.keys() } catch {
+        do {
+            keys = try store.keys()
+            unlistedFiles = try store.unlistedFiles()
+        } catch {
             keys = []
+            unlistedFiles = []
             message = error.localizedDescription
         }
         var results: [SharedKey: Result<Data, Error>] = [:]
@@ -101,11 +107,11 @@ final class SharedKeysModel: ObservableObject {
         if let panel = sheet as? NSSavePanel { panel.cancel(nil) } else { window?.endSheet(sheet, returnCode: .cancel) }
     }
 
-    func create(_ password: String, confirmation: String) {
+    func create(_ kind: SharedKeyKind, _ password: String, confirmation: String) {
         guard !busy, VaultSession.newPassphraseProblem(password, confirmation: confirmation) == nil else { return }
         creating = false
         run { store in
-            let (_, synced) = try store.create(passphrase: Data(password.utf8))
+            let (_, synced) = try store.create(kind, passphrase: Data(password.utf8))
             return Self.synced(synced, "鍵を作りました。「控えを書き出す…」で、この Mac の外に控えを取ってください。")
         }
     }

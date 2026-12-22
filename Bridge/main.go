@@ -114,71 +114,106 @@ func encrypt(plain, pass []byte) ([]byte, error) {
 	return sealed, nil
 }
 
-// 共有用の保管庫の復号用の鍵（X25519）。docs/sharing.md の「Go と Swift の分担」の操作 6〜8。
+// 共有用の保管庫の復号用の鍵（X25519 か、量子耐性の ML-KEM-768 + X25519）。docs/sharing.md の「Go と Swift の分担」の操作 6〜8。
 
-// x25519Identity は、age-keygen の出力の形（# の注釈の行を含む）から、X25519 の秘密鍵をちょうど1つ読む。
-func x25519Identity(text []byte) (*age.X25519Identity, error) {
-	ids, err := age.ParseIdentities(bytes.NewReader(text))
-	if err != nil || len(ids) != 1 {
-		return nil, invalid
-	}
-	id, ok := ids[0].(*age.X25519Identity)
-	if !ok {
-		return nil, invalid
-	}
-	return id, nil
+// nativeIdentity は復号用の秘密鍵。stanza は、この鍵で開けるヘッダーの区間の種類。
+type nativeIdentity struct {
+	age.Identity
+	stanza, secret, recipient string
 }
 
-// keyPair は、text が空なら鍵の組を作って「秘密鍵 LF 公開鍵」を返す。空でなければ、その秘密鍵の公開鍵だけを返す。
-func keyPair(text []byte) ([]byte, error) {
-	if len(text) == 0 {
-		id, err := age.GenerateX25519Identity()
+func fromX25519(id *age.X25519Identity) nativeIdentity {
+	return nativeIdentity{id, "X25519", id.String(), id.Recipient().String()}
+}
+
+func fromHybrid(id *age.HybridIdentity) nativeIdentity {
+	return nativeIdentity{id, "mlkem768x25519", id.String(), id.Recipient().String()}
+}
+
+// parseIdentity は、age-keygen の出力の形（# の注釈の行を含む）から、秘密鍵をちょうど1つ読む。
+func parseIdentity(text []byte) (nativeIdentity, error) {
+	ids, err := age.ParseIdentities(bytes.NewReader(text))
+	if err != nil || len(ids) != 1 {
+		return nativeIdentity{}, invalid
+	}
+	switch id := ids[0].(type) {
+	case *age.X25519Identity:
+		return fromX25519(id), nil
+	case *age.HybridIdentity:
+		return fromHybrid(id), nil
+	}
+	return nativeIdentity{}, invalid
+}
+
+// keyPair は、text が空なら kind（"x25519" か "pq"）の鍵の組を作って「秘密鍵 LF 公開鍵」を返す。
+// 空でなければ、その秘密鍵の公開鍵だけを返す。
+func keyPair(text []byte, kind string) ([]byte, error) {
+	if len(text) != 0 {
+		id, err := parseIdentity(text)
+		return []byte(id.recipient), err
+	}
+	var id nativeIdentity
+	switch kind {
+	case "x25519":
+		key, err := age.GenerateX25519Identity()
 		if err != nil {
 			return nil, err
 		}
-		return []byte(id.String() + "\n" + id.Recipient().String()), nil
+		id = fromX25519(key)
+	case "pq":
+		key, err := age.GenerateHybridIdentity()
+		if err != nil {
+			return nil, err
+		}
+		id = fromHybrid(key)
+	default:
+		return nil, invalid
 	}
-	id, err := x25519Identity(text)
-	if err != nil {
-		return nil, err
-	}
-	return []byte(id.Recipient().String()), nil
+	return []byte(id.secret + "\n" + id.recipient), nil
 }
 
-// encryptTo は、LF で区切った公開鍵（age1…）の全員に宛てて暗号化する。空の一覧、X25519 以外、重複を拒む。
+// parseRecipient は、公開鍵（age1… か age1pq1…）を1つ読む。
+func parseRecipient(line string) (age.Recipient, error) {
+	if strings.HasPrefix(line, "age1pq1") {
+		return age.ParseHybridRecipient(line)
+	}
+	return age.ParseX25519Recipient(line)
+}
+
+// encryptTo は、LF で区切った公開鍵の全員に宛てて暗号化する。空の一覧、ほかの方式の公開鍵、重複を拒む。
+// X25519 と量子耐性の公開鍵が混ざった一覧は、age が拒む。
 func encryptTo(plain, list []byte) ([]byte, error) {
 	var recipients []age.Recipient
 	seen := map[string]bool{}
 	for _, line := range strings.Split(string(list), "\n") {
-		r, err := age.ParseX25519Recipient(line)
-		if err != nil || seen[r.String()] {
+		r, err := parseRecipient(line)
+		// 大文字の表記でも重複を見つけられるよう、age が書き直した文字列と同じものだけを受け付ける。
+		if err != nil || fmt.Sprint(r) != line || seen[line] {
 			return nil, invalid
 		}
-		seen[r.String()] = true
+		seen[line] = true
 		recipients = append(recipients, r)
 	}
 	return seal(plain, recipients...)
 }
 
-// onlyX25519 は、ヘッダーの区間がすべて X25519 のときだけ、鍵で開く。
+// Unwrap は、ヘッダーの区間がすべて鍵と同じ種類のときだけ、鍵で開く。
 // パスフレーズ方式やほかの方式の区間が混ざったファイルは、共有用の保管庫として受け付けない。
-type onlyX25519 struct{ id *age.X25519Identity }
-
-func (o onlyX25519) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
+func (id nativeIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 	for _, s := range stanzas {
-		if s.Type != "X25519" {
+		if s.Type != id.stanza {
 			return nil, fmt.Errorf("unexpected stanza %q", s.Type)
 		}
 	}
-	return o.id.Unwrap(stanzas)
+	return id.Identity.Unwrap(stanzas)
 }
 
 func decryptWith(ciphertext, text []byte) ([]byte, error) {
-	id, err := x25519Identity(text)
+	id, err := parseIdentity(text)
 	if err != nil {
 		return nil, err
 	}
-	return unseal(ciphertext, onlyX25519{id})
+	return unseal(ciphertext, id)
 }
 
 // 文字列の葉だけを置換する。隣接する大きな数値や未知のフィールドは再解釈しない。
@@ -658,7 +693,7 @@ func KTTransform(op C.int, input *C.uint8_t, n C.size_t, arg *C.uint8_t, m C.siz
 	case 5:
 		result, err = attachment(a, limit)
 	case 6:
-		result, err = keyPair(a)
+		result, err = keyPair(a, string(b))
 	case 7:
 		result, err = encryptTo(a, b)
 	case 8:

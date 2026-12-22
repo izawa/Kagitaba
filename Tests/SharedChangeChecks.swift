@@ -8,9 +8,9 @@ extension RoundTrip {
         let pass = "名簿を変える架空の合言葉"
         func keys(_ name: String) -> SharedKeyStore { SharedKeyStore(root: root.appendingPathComponent(name, isDirectory: true)) }
         let aKeys = keys("担当者の Mac"), bKeys = keys("副担当の Mac"), cKeys = keys("閲覧者の Mac"), newKeys = keys("担当者の新しい Mac")
-        let ka = try aKeys.create(passphrase: Data(pass.utf8)).0
-        let kb = try bKeys.create(passphrase: Data(pass.utf8)).0
-        let kc = try cKeys.create(passphrase: Data(pass.utf8)).0
+        let ka = try aKeys.create(.x25519, passphrase: Data(pass.utf8)).0
+        let kb = try bKeys.create(.x25519, passphrase: Data(pass.utf8)).0
+        let kc = try cKeys.create(.x25519, passphrase: Data(pass.utf8)).0
         // 担当者の新しい Mac には、復号用の鍵の控えを移す。
         let copy = root.appendingPathComponent("担当者の鍵の控え.age")
         try aKeys.exportCopy(of: ka, to: copy, passphrase: Data(pass.utf8))

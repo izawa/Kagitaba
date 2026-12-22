@@ -7,8 +7,8 @@ extension RoundTrip {
     static func checkSharedFifth(in root: URL) async throws {
         let pass = "第5段階の架空の合言葉"
         let aKeys = SharedKeyStore(root: root.appendingPathComponent("担当者の Mac", isDirectory: true))
-        let ka = try aKeys.create(passphrase: Data(pass.utf8)).0
-        let other = try aKeys.create(passphrase: Data(pass.utf8)).0   // 同じパスフレーズの、名簿にない鍵
+        let ka = try aKeys.create(.x25519, passphrase: Data(pass.utf8)).0
+        let other = try aKeys.create(.x25519, passphrase: Data(pass.utf8)).0   // 同じパスフレーズの、名簿にない鍵
         let a = P256.Signing.PrivateKey()
         let signing = knownSigning(a)
         _ = try signing.create(ka)

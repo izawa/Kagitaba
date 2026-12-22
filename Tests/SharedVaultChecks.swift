@@ -159,8 +159,8 @@ extension RoundTrip {
     static func checkSharedOpen(in root: URL) async throws {
         let pass = Data("鍵を守る架空の合言葉".utf8)
         let mine = SharedKeyStore(root: root.appendingPathComponent("共有を開く鍵", isDirectory: true))
-        let key = try mine.create(passphrase: pass).0
-        let outsider = try SharedKeyStore(root: root.appendingPathComponent("名簿にない人の鍵", isDirectory: true)).create(passphrase: pass).0
+        let key = try mine.create(.x25519, passphrase: pass).0
+        let outsider = try SharedKeyStore(root: root.appendingPathComponent("名簿にない人の鍵", isDirectory: true)).create(.x25519, passphrase: pass).0
         let signer = P256.Signing.PrivateKey()
         let item = #"{"kind":"item","status":"recovered","id":"0123456789AB4DEF8123456789ABCDEF","vault_title":"勉強会のSNS","vault_category":"webforms.WebForm","details":{}}"#
         var fixture = SharedFixture()

@@ -7,7 +7,7 @@ extension RoundTrip {
         let store = SharedKeyStore(root: root.appendingPathComponent("共有の鍵", isDirectory: true))
         let pass = Data("鍵を守る架空の合言葉".utf8)
         require(try store.keys().isEmpty, "最初は鍵がない")
-        let key = try store.create(passphrase: pass, now: Date(timeIntervalSince1970: 1_800_000_000)).0
+        let key = try store.create(.x25519, passphrase: pass, now: Date(timeIntervalSince1970: 1_800_000_000)).0
         require(try store.keys() == [key], "作った鍵が一覧に出る")
         require(key.recipient.hasPrefix("age1") && key.fingerprint.count == 64, "公開鍵と fingerprint の形")
         require(key.displayFingerprint.split(separator: " ").map(\.count) == Array(repeating: 8, count: 8), "fingerprint の区切り")
@@ -28,12 +28,12 @@ extension RoundTrip {
 
         // 2人に宛てて暗号化し、それぞれの鍵で開ける。宛先にない鍵では開けない。
         let other = SharedKeyStore(root: root.appendingPathComponent("別の人の鍵", isDirectory: true))
-        let second = try other.create(passphrase: pass).0
+        let second = try other.create(.x25519, passphrase: pass).0
         let plain = Data("{\"kind\":\"header\",\"schema\":3}\n".utf8)
         let sealed = try VaultCodec.transform(7, plain, Data("\(key.recipient)\n\(second.recipient)".utf8))
         require(try VaultCodec.transform(8, sealed, store.identity(of: key, passphrase: pass)) == plain, "1人目の鍵で開く")
         require(try VaultCodec.transform(8, sealed, other.identity(of: second, passphrase: pass)) == plain, "2人目の鍵で開く")
-        let third = try SharedKeyStore(root: root.appendingPathComponent("3人目の鍵", isDirectory: true)).create(passphrase: pass).0
+        let third = try SharedKeyStore(root: root.appendingPathComponent("3人目の鍵", isDirectory: true)).create(.x25519, passphrase: pass).0
         let only = try VaultCodec.transform(7, plain, Data(third.recipient.utf8))
         do { _ = try VaultCodec.transform(8, only, store.identity(of: key, passphrase: pass)); fatalError("宛先にない鍵で開けた") } catch VaultError.unlock {}
         for list in ["", "\(key.recipient)\n\(key.recipient)", "age1invalid"] {
@@ -94,7 +94,7 @@ extension RoundTrip {
         // 自分だけが使えないフォルダには置かない。
         let loose = root.appendingPathComponent("緩いフォルダ", isDirectory: true)
         try FileManager.default.createDirectory(at: loose, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        do { _ = try SharedKeyStore(root: loose).create(passphrase: pass); fatalError("緩いフォルダに鍵を置いた") } catch SharedKeyError.directory {}
+        do { _ = try SharedKeyStore(root: loose).create(.x25519, passphrase: pass); fatalError("緩いフォルダに鍵を置いた") } catch SharedKeyError.directory {}
         print("共有保管庫の鍵の作成、控えの読み込み、宛先の一覧での暗号化と復号を確認しました。")
     }
 }
