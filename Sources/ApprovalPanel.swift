@@ -296,12 +296,7 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
         Self.shown.removeAll { $0 === self }
         // 出したときに前面だったのが Kagitaba 自身だったとき（Chrome の要求で裏で起動し、Touch ID で保管庫を開いたときなど）は、
         // 要求を送った Chrome に返す。返さないと、拡張機能が Chrome の前面を待つあいだに承認が失効する。
-        if returningFocus, NSWorkspace.shared.frontmostApplication == NSRunningApplication.current,
-           let target = previous.flatMap({ $0 == NSRunningApplication.current ? nil : $0 })
-            ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first {
-            NSApp.yieldActivation(to: target)
-            target.activate()
-        }
+        if returningFocus { returnFocus(to: previous) }
     }
 
     /// 操作を伝えてから閉じる。
@@ -354,6 +349,62 @@ final class ApprovalPanel: NSObject, NSSearchFieldDelegate, NSWindowDelegate {
     @objc private func copyOrigin() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(request.origin.text, forType: .string)
+    }
+}
+
+/// Kagitaba が前面にいれば、previous（なければ Chrome）に前面を返す。
+@MainActor
+private func returnFocus(to previous: NSRunningApplication?) {
+    guard NSWorkspace.shared.frontmostApplication == NSRunningApplication.current,
+          let target = previous.flatMap({ $0 == NSRunningApplication.current ? nil : $0 })
+            ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first else { return }
+    NSApp.yieldActivation(to: target)
+    target.activate()
+}
+
+/// 指紋が通ってから承認の画面が出るまで（復号に2秒ほどかかる）、保管庫を開いていることを示すパネル。
+/// 秘密も承認のボタンも出さない。Return と Esc は、どちらも取り消しになる。
+@MainActor
+final class OpeningPanel: NSObject {
+    /// BrowserApproval に渡す OpeningPresenter。
+    static func present(_ returnTo: NSRunningApplication?, _ cancel: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        let panel = OpeningPanel(returnTo: returnTo, cancel: cancel)
+        // 閉じる関数がパネルを保持する。
+        return { panel.window.close() }
+    }
+
+    private let window = CancelPanel(contentRect: .zero, styleMask: [.titled, .nonactivatingPanel, .utilityWindow], backing: .buffered, defer: false)
+    private let returnTo: NSRunningApplication?
+    private let cancel: @MainActor () -> Void
+
+    private init(returnTo: NSRunningApplication?, cancel: @escaping @MainActor () -> Void) {
+        self.returnTo = returnTo
+        self.cancel = cancel
+        super.init()
+        window.title = "Kagitaba"
+        window.level = .floating
+        window.hidesOnDeactivate = false
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.onCancel = { [weak self] in self?.cancelPressed() }
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        let button = NSButton(title: "キャンセル", target: self, action: #selector(cancelPressed))
+        button.keyEquivalent = "\r"
+        let row = NSStackView(views: [spinner, NSTextField(labelWithString: "保管庫を開いています…"), button])
+        row.spacing = 12
+        row.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        window.contentView = row
+        window.setContentSize(row.fittingSize)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func cancelPressed() {
+        cancel()
+        returnFocus(to: returnTo)
     }
 }
 

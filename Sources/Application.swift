@@ -14,6 +14,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var lastActivity = ContinuousClock.now
     private var seenClipboardChange = 0
     private var idleTimer: Timer?
+    /// Touch ID の照合が始まったときと終わったときに、自動ロックの期限を数え直す。
+    private var biometricWatch: AnyCancellable?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     /// Chrome 拡張機能との連携を入れているか。既定は切る。
     static let browserLinkKey = "ChromeExtensionLinkEnabled"
@@ -27,6 +29,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// メインのウインドウを出したことがあるか。出す前に承認のパネルを閉じても、最後のウインドウを閉じたとして終了しないようにする。
     private var windowShown = false
     private lazy var approval = BrowserApproval(session: session, present: ApprovalPanel.present,
+                                                presentOpening: OpeningPanel.present,
                                                 checkIdle: { [weak self] in _ = self?.lockIfIdle() },
                                                 bringForward: { [weak self] in self?.showWindow() },
                                                 autoOpenTarget: {
@@ -247,6 +250,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         observers.append((center, center.addObserver(forName: NSMenu.didSendActionNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated { if isCopyOrCut(note) { self?.adoptClipboardChange() } }
         }))
+        // 指紋の照合は Kagitaba のイベントに現れない。数え直さないと、照合や復号の途中、開いた直後に期限が来て、開いた保管庫を閉じてしまう。
+        // 照合は保管庫を閉じているか画面を隠しているあいだにしか始まらないので、開いている保管庫の期限は、ブラウザの要求では延びない。
+        // 「自分の鍵を管理…」でパスフレーズを入力しているあいだは数え直さず、入力を捨てる時刻を要求で遅らせない。
+        biometricWatch = session.$verifyingBiometrics.removeDuplicates().dropFirst().sink { [weak self] _ in
+            guard let self, self.sharedKeysWindow?.attachedSheet == nil else { return }
+            self.lastActivity = .now
+        }
         // アラートやファイルパネルの表示中も判定するよう、共通のランループモードに登録する。
         let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { _ = self?.lockIfIdle() }

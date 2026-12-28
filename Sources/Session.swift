@@ -1479,8 +1479,9 @@ final class VaultSession: ObservableObject {
     /// 戻り値は照合の完了を処理する Task。試験が完了を待つために使う。
     @discardableResult
     /// reason はシステムのダイアログに出す文（既定は「「名前」を開く」）。戻り値の Task は、復号を終えるまで待つ。
+    /// decrypting は、指紋が通って復号を始めたときに呼ぶ。
     /// 共有用の保管庫では、key（省けば登録した鍵の最初の1つ）の登録だけを使い、同じパスフレーズのほかの鍵は試さない。
-    func unlockWithBiometrics(reason: String? = nil, key: SharedKey? = nil) -> Task<Void, Never>? {
+    func unlockWithBiometrics(reason: String? = nil, key: SharedKey? = nil, decrypting: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
         guard document == nil, !busy, !verifyingBiometrics, let target = url else { return nil }
         let sharedKey: SharedKey?
         if selectedShared {
@@ -1512,7 +1513,9 @@ final class VaultSession: ObservableObject {
                     refreshEnrollmentState()
                     return
                 }
-                await open(with: found.passphrase, typed: false, enteredAt: found.enteredAt, resume: resume, sharedKey: sharedKey)?.value
+                guard let opening = open(with: found.passphrase, typed: false, enteredAt: found.enteredAt, resume: resume, sharedKey: sharedKey) else { return }
+                decrypting()
+                await opening.value
             case .cancelled: break
             case .failed(let reason):
                 // 属性の日時（表示用）が期限内でも、記録の日時で期限切れと分かることがある。
@@ -1534,14 +1537,15 @@ final class VaultSession: ObservableObject {
     /// target を自動ロックで閉じたあとに限る（利用者が手動でロックしたあとは、ブラウザの要求で開き直さない）。
     /// 登録があり期限内で、Touch ID が使えるときだけ始める。
     /// 戻り値は、照合と復号を終えたら、target を開けたかどうかを返す Task。始められなければ nil（保管庫は選ばない）。
-    func openForBrowser(_ target: URL) -> Task<Bool, Never>? {
+    /// decrypting は、指紋が通って復号を始めたときに呼ぶ。
+    func openForBrowser(_ target: URL, decrypting: @escaping @MainActor () -> Void = {}) -> Task<Bool, Never>? {
         let afterAutoLock = lockedAutomatically && url?.standardizedFileURL == target.standardizedFileURL
         guard url == nil || afterAutoLock, document == nil, !busy, !verifyingBiometrics, biometrics.available(),
               (try? enrollments.enteredAt(.personal(target))).flatMap({ $0 }).map({ Enrollments.isFresh($0, now: now()) }) == true else { return nil }
         if !afterAutoLock { selectFile(target) }
         // 共有用の保管庫は、Chrome の要求では開かない（同じパスに個人用の保管庫の登録が残っていても）。
         guard !selectedShared else { return nil }
-        guard url?.standardizedFileURL == target.standardizedFileURL, let attempt = unlockWithBiometrics(reason: "Chrome のページに入力するため「\(target.lastPathComponent)」を開く") else { return nil }
+        guard url?.standardizedFileURL == target.standardizedFileURL, let attempt = unlockWithBiometrics(reason: "Chrome のページに入力するため「\(target.lastPathComponent)」を開く", decrypting: decrypting) else { return nil }
         return Task {
             await attempt.value
             return document != nil && url?.standardizedFileURL == target.standardizedFileURL

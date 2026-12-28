@@ -723,6 +723,65 @@ extension RoundTrip {
 }
 
 extension RoundTrip {
+    /// 指紋が通ってから開き終えるまで「保管庫を開いています…」の画面を出し、どの終わり方でも閉じる。
+    @MainActor
+    static func checkBrowserOpening(at file: URL, password: String) async throws {
+        try VaultFile.write(try VaultCodec.transform(2, browserFixture(), Data(password.utf8)), to: file, expected: nil)
+        let prepare = Data(#"{"v":2,"op":"prepare","r":"0123456789abcdef-_RQ","origin":"https://login.example.com","fields":"both"}"#.utf8)
+        enum End: CaseIterable { case opened, wrongPassphrase, touchIDCancelled, cancelled, disconnected, expired, linkOff, locked }
+        for end in End.allCases {
+            let fake = FakeEnrollments()
+            fake.records[file.path] = EnrolledPassphrase(passphrase: Data((end == .wrongPassphrase ? "違うパスフレーズ" : password).utf8), enteredAt: Date())
+            let session = VaultSession(biometrics: FakeBiometrics().gate, enrollments: fake.gate)
+            var openings = 0, showing = false, asked = 0
+            var cancel: @MainActor () -> Void = {}
+            var timers: [@MainActor () -> Void] = []
+            var clock = ContinuousClock.now
+            let approval = BrowserApproval(session: session, present: { _, _ in
+                require(!showing, "承認の画面を出す前に、開いている途中の画面を閉じる")
+                asked += 1
+                return {}
+            }, presentOpening: { _, action in
+                (openings, showing, cancel) = (openings + 1, true, action)
+                return { showing = false }
+            }, checkIdle: {}, autoOpenTarget: { file }, now: { clock }, after: { _, action in timers.append(action) })
+            let connection = FakeConnection()
+            approval.receive(prepare, from: connection)
+            require(openings == 0, "指紋が通る前に、開いている途中の画面を出した")
+            try await fake.answer(0, end == .touchIDCancelled ? .cancelled : .verified(()), completion: nil)
+            if end != .touchIDCancelled {
+                for _ in 0..<1000 where openings == 0 { try await Task.sleep(for: .milliseconds(5)) }
+                require(openings == 1 && showing && asked == 0 && session.document == nil, "\(end)：復号のあいだに画面を出す")
+            }
+            switch end {
+            case .opened, .wrongPassphrase, .touchIDCancelled: break
+            case .cancelled: cancel()
+            case .disconnected: approval.disconnected(connection)
+            case .expired:
+                clock = clock.advanced(by: BrowserApproval.askLimit)
+                timers.forEach { $0() }
+            case .linkOff: approval.cancelPending()
+            case .locked: session.lock()
+            }
+            if [.cancelled, .disconnected, .expired, .linkOff].contains(end) { require(!showing, "\(end)：すぐに閉じる") }
+            for _ in 0..<1000 where session.busy || session.verifyingBiometrics || (end != .disconnected && asked == 0 && connection.last == nil) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            require(!showing && openings == (end == .touchIDCancelled ? 0 : 1), "\(end)：画面が残った")
+            require((session.document != nil) == (end == .opened) && asked == (end == .opened ? 1 : 0), "\(end)：開いたときだけ承認を求める")
+            let expected: String? = end == .opened || end == .disconnected ? nil : end == .cancelled ? "cancelled" : "locked"
+            require(connection.last == expected, "\(end)：応答")
+            if end == .cancelled {
+                let again = FakeConnection()
+                approval.receive(prepare, from: again)
+                require(again.last == "locked" && fake.attempts.count == 1, "取り消したあとに自動で開いた")
+            }
+        }
+        print("保管庫を開いている途中の画面が、指紋が通ってから出て、どの終わり方でも閉じることを確認しました。")
+    }
+}
+
+extension RoundTrip {
     /// 起動したときに既定の保管庫を選ぶ。ファイルがなければ選ばず、選んだあとも Chrome から呼ばれたら Touch ID で開ける。
     @MainActor static func checkDefaultVault(at file: URL, password: String) async throws {
         try VaultFile.write(try VaultCodec.transform(2, browserFixture(), Data(password.utf8)), to: file, expected: nil)

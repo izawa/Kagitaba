@@ -56,6 +56,10 @@ enum ApprovalAnswer: Equatable {
 /// 戻り値は画面を閉じる関数で、閉じたあとの done は無視する。
 typealias ApprovalPresenter = @MainActor (ApprovalRequest, @escaping @MainActor (ApprovalAnswer) -> Bool) -> @MainActor () -> Void
 
+/// 指紋が通ってから復号を終えるまで、保管庫を開いていることを示す画面を出す。利用者が取り消したら cancel を呼ぶ。
+/// returnTo は、利用者が閉じたときに前面を返すアプリ。戻り値は画面を閉じる関数。
+typealias OpeningPresenter = @MainActor (_ returnTo: NSRunningApplication?, _ cancel: @escaping @MainActor () -> Void) -> @MainActor () -> Void
+
 /// ブラウザへの入力の承認。承認の枠は本体全体で一件に限り、prepare を受け付けたときに取り、
 /// take で承認を消したとき、取り消し、失効のどれかで放す。
 @MainActor
@@ -103,6 +107,8 @@ final class BrowserApproval {
         let lockRequests: Int
         /// 開き始める前に前面だったアプリ（要求を送った Chrome）。承認の画面を閉じたら前面を返す。
         let returnTo: NSRunningApplication?
+        /// 「保管庫を開いています…」の画面を閉じる関数。復号を始めるまでは nil。
+        var dismiss: (@MainActor () -> Void)? = nil
     }
     private var pending: Pending?
     /// オリジンごとに、前回 take で返した項目の行と UUID。承認の画面で最初から選んでおくためだけに使う。
@@ -112,6 +118,7 @@ final class BrowserApproval {
     private var issued: UInt64 = 0
     private let session: VaultSession
     private let present: ApprovalPresenter
+    private let presentOpening: OpeningPresenter
     private let checkIdle: @MainActor () -> Void
     /// Kagitaba を前に出し、メインのウインドウを前面にする。新しい項目の下書きを開いたときに呼ぶ。
     private let bringForward: @MainActor () -> Void
@@ -126,7 +133,8 @@ final class BrowserApproval {
 
     /// checkIdle は自動ロックの期限をその場で判定し、過ぎていればロックする。ブラウザからの着信は利用者の操作に数えない。
     /// 期限の判定（now）と期限のタイマー（after）は同じ時計の絶対時刻を使う。システムの時刻を変えても戻らない。
-    init(session: VaultSession, present: @escaping ApprovalPresenter, checkIdle: @escaping @MainActor () -> Void,
+    init(session: VaultSession, present: @escaping ApprovalPresenter,
+         presentOpening: @escaping OpeningPresenter = { _, _ in {} }, checkIdle: @escaping @MainActor () -> Void,
          bringForward: @escaping @MainActor () -> Void = {},
          autoOpenTarget: @escaping @MainActor () -> URL? = { nil },
          frontmostBrowser: @escaping @MainActor () -> NSRunningApplication? = { NSRunningApplication.current },
@@ -142,6 +150,7 @@ final class BrowserApproval {
         self.autoOpenTarget = autoOpenTarget
         self.frontmostBrowser = frontmostBrowser
         self.present = present
+        self.presentOpening = presentOpening
         self.checkIdle = checkIdle
         self.now = now
         self.after = after
@@ -164,7 +173,7 @@ final class BrowserApproval {
     func disconnected(_ connection: BrowserConnection) {
         if let waiting = pending, waiting.connection === connection {
             // 保管庫を開いている途中で接続が切れたら、その照合と復号を取り消す（遅れて成功しても開かない）。
-            pending = nil
+            endPending()
             abandon(waiting)
             return
         }
@@ -184,9 +193,31 @@ final class BrowserApproval {
     /// 連携を切ったとき。保管庫を自動で開いている途中なら取り消す（世代の変化では取り消さない。開けたときにも世代は変わる）。
     func cancelPending() {
         guard let waiting = pending else { return }
-        pending = nil
+        endPending()
         abandon(waiting)
         finish(waiting.connection, "locked", waiting.r)
+    }
+
+    /// 保留を終え、「保管庫を開いています…」の画面を出していれば閉じる。
+    private func endPending() {
+        let dismiss = pending?.dismiss
+        pending = nil
+        dismiss?()
+    }
+
+    /// 指紋が通って復号を始めたとき。承認の画面が出るまで、開いていることを示す。
+    private func showOpening(_ id: UInt64) {
+        guard let waiting = pending, waiting.id == id else { return }
+        pending?.dismiss = presentOpening(waiting.returnTo) { [weak self] in self?.cancelOpening(id) }
+    }
+
+    /// 利用者が「保管庫を開いています…」の画面で取り消したとき。Touch ID を取り消したときと同じく、保管庫を開かず、次の要求でも自動で開かない。
+    private func cancelOpening(_ id: UInt64) {
+        guard let waiting = pending, waiting.id == id else { return }
+        endPending()
+        abandon(waiting)
+        session.declineBrowserOpen()
+        finish(waiting.connection, "cancelled", waiting.r)
     }
 
     /// 自動で開いている途中の照合と復号を取り消す。開いてしまっていれば閉じる。
@@ -213,10 +244,10 @@ final class BrowserApproval {
         let deadline = now().advanced(by: Self.askLimit)
         checkIdle()
         if pending != nil { return finish(connection, "busy", r) }
+        let id = issued &+ 1
         if session.readiness == .locked, hold == nil, let browser = frontmostBrowser(), let target = autoOpenTarget(),
-           let opening = session.openForBrowser(target) {
-            issued &+= 1
-            let id = issued
+           let opening = session.openForBrowser(target, decrypting: { [weak self] in self?.showOpening(id) }) {
+            issued = id
             pending = Pending(id: id, connection: connection, r: r, origin: origin, fields: fields, deadline: deadline,
                               lockRequests: session.lockRequests, returnTo: browser)
             after(deadline) { [weak self] in self?.expirePending(id) }
@@ -232,7 +263,7 @@ final class BrowserApproval {
     /// 保管庫を開き終えたら、保留した要求を通常どおり処理する。開けなかったら locked を返す。
     private func resumePending(_ id: UInt64, opened: Bool) {
         guard let waiting = pending, waiting.id == id else { return }
-        pending = nil
+        endPending()
         // 照合のあいだに利用者がロックや保管庫の切り替えをしていれば、この要求では承認を求めない（利用者の操作はそのまま）。
         guard opened, now() < waiting.deadline, session.lockRequests == waiting.lockRequests else {
             // 期限を過ぎてから開けたときは、期限のタイマーと同じく閉じる。開けなかったときは、次の要求では自動で開かない。
@@ -245,7 +276,7 @@ final class BrowserApproval {
     /// 保管庫を開き終える前に期限が来たら、照合と復号を取り消して locked を返す。
     private func expirePending(_ id: UInt64) {
         guard let waiting = pending, waiting.id == id, now() >= waiting.deadline else { return }
-        pending = nil
+        endPending()
         abandon(waiting)
         finish(waiting.connection, "locked", waiting.r)
     }
